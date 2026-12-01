@@ -13,7 +13,7 @@
     "vite": "^7.0.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "mpegts.js": "^1.7.3"
+    "mpegts.js": "npm:@alessmicrosystems/mpegts.js@^1.8.4"
   },
   "devDependencies": {}
 }
