@@ -66,7 +66,7 @@ const server = http.createServer((req, res) => {
       res.end('AAC conversion produced no MPEG-TS data. '+(stderr.trim().slice(-900) || 'FFmpeg exit '+code));
     } else res.end();
   });
-  req.on('close', () => { if (!finished) { finished=true; ff.kill('SIGTERM'); } });
+  res.on('close', () => { if (!res.writableEnded && !finished) { finished=true; ff.kill('SIGTERM'); } });
 });
 
 server.listen(PORT, '0.0.0.0', () => console.log('AAC lab service listening on '+PORT));
