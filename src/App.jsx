@@ -35,6 +35,8 @@ export default function App() {
   const [lastUpdated, setLastUpdated] = useState('');
   const [page, setPage] = useState(0);
   const [categories, setCategories] = useState([]);
+  const [pathProbe, setPathProbe] = useState('Not tested yet.');
+  const [probing, setProbing] = useState(false);
 
   const fetchPage = useCallback(async pageNumber => {
     let data;
@@ -123,6 +125,51 @@ export default function App() {
 
   const selected = channels.find(channel => channel.id === selectedId) || null;
 
+  // Short browser-origin probe of the exact relay URL used by the player.
+  // Read only the first chunk, then immediately cancel the stream.
+  const testStreamPath = async () => {
+    if (!selected?.id || probing) return;
+    setProbing(true);
+    setPathProbe('Requesting relay stream…');
+    const controller = new AbortController();
+    let reader;
+    const timeout = window.setTimeout(() => controller.abort(), 10000);
+    try {
+      const url = 'https://jokstream-audio-relay.onrender.com/audio/live/' +
+        encodeURIComponent(selected.id) + '.ts';
+      const response = await fetch(url, { method: 'GET', cache: 'no-store', signal: controller.signal });
+      const type = response.headers.get('content-type') || 'unknown content-type';
+      if (!response.ok) {
+        const detail = await response.text().catch(() => '');
+        setPathProbe('HTTP ' + response.status + ' · ' + type + (detail ? ' · ' + detail.slice(0, 120) : ''));
+        return;
+      }
+      if (!response.body) {
+        setPathProbe('HTTP ' + response.status + ' · response has no readable body');
+        return;
+      }
+      reader = response.body.getReader();
+      const first = await reader.read();
+      if (first.done || !first.value?.byteLength) {
+        setPathProbe('HTTP ' + response.status + ' · no stream bytes received');
+      } else {
+        const bytes = first.value;
+        const sync = Array.from(bytes.slice(0, Math.min(8, bytes.length)))
+          .map(value => value.toString(16).padStart(2, '0')).join(' ');
+        setPathProbe('HTTP ' + response.status + ' · ' + type + ' · received ' +
+          bytes.length + ' bytes · first bytes: ' + sync);
+      }
+    } catch (err) {
+      setPathProbe((err?.name === 'AbortError' ? 'Timed out after 10 seconds' :
+        'Request failed: ' + (err?.message || String(err))) + ' · Check relay reachability/CORS.');
+    } finally {
+      window.clearTimeout(timeout);
+      try { await reader?.cancel(); } catch {}
+      controller.abort();
+      setProbing(false);
+    }
+  };
+
   return (
     <main className="lab-shell">
       <header className="lab-header">
@@ -176,6 +223,10 @@ export default function App() {
           <div className="diagnostic-line"><span>Channel ID</span><b>{selected?.id || '—'}</b></div>
           <div className="diagnostic-line"><span>Player status</span><b className="status-value">{playerStatus}</b></div>
           <div className="diagnostic-line"><span>Browser MSE</span><b>{typeof window !== 'undefined' && 'MediaSource' in window ? 'Available' : 'Unavailable'}</b></div>
+          <div className="diagnostic-line"><span>Stream path test</span><b className="status-value">{pathProbe}</b></div>
+          <button className="refresh" onClick={testStreamPath} disabled={!selected || probing}>
+            {probing ? 'Testing stream path…' : 'Test selected channel stream path'}
+          </button>
           <div className="diagnostic-line"><span>Loaded channels</span><b>{channels.length.toLocaleString()} / {catalogTotal.toLocaleString()}</b></div>
           <div className="diagnostic-line"><span>Catalogue refreshed</span><b>{lastUpdated || 'Not yet'}</b></div>
           <div className="diagnostic-note">The catalogue now uses production JOKSTREAM's API routes, canonical stream IDs, field normalization and category mapping. Playback URL and mpegts.js settings remain identical to production.</div>
