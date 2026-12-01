@@ -9,47 +9,116 @@ async function getJson(url, options = {}) {
   return response.json();
 }
 
+// Keep the same canonical stream ID and catalogue field mapping as production JOKSTREAM.
+function normalizeChannels(rows, categoryMap) {
+  return rows.map(item => {
+    const categoryId = String(item.category_id ?? item.categoryId ?? '');
+    return {
+      id: String(item.stream_id ?? item.id ?? item.streamId ?? ''),
+      name: item.name || item.title || 'Channel',
+      categoryId,
+      category: item.category_name || item.categoryName || categoryMap.get(categoryId) || 'Other',
+      logo: item.stream_icon || item.streamIcon || item.logo || ''
+    };
+  }).filter(item => item.id);
+}
+
 export default function App() {
   const [channels, setChannels] = useState([]);
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState('');
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
   const [playerStatus, setPlayerStatus] = useState('Choose a channel to begin.');
   const [catalogTotal, setCatalogTotal] = useState(0);
   const [lastUpdated, setLastUpdated] = useState('');
+  const [page, setPage] = useState(0);
+  const [categories, setCategories] = useState([]);
+
+  const fetchPage = useCallback(async pageNumber => {
+    let data;
+    try {
+      data = await getJson(API + '/api/catalog?kind=live&page=' + pageNumber + '&limit=100', {
+        signal: AbortSignal.timeout(20000), cache: 'no-store'
+      });
+    } catch {
+      // Same compatibility fallback used by the production site's live catalogue.
+      data = await getJson(API + '/api?action=get_live_streams&page=' + pageNumber + '&limit=100', {
+        signal: AbortSignal.timeout(20000), cache: 'no-store'
+      });
+    }
+    if (data.ok === false || !Array.isArray(data.items)) {
+      throw new Error(data.error || 'Invalid channel page ' + pageNumber);
+    }
+    return data;
+  }, []);
 
   const loadChannels = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
-      const data = await getJson(API + '/api/catalog?kind=live&page=1&limit=100', {
-        signal: AbortSignal.timeout(20000),
-        cache: 'no-store'
-      });
-      if (data.ok === false || !Array.isArray(data.items)) throw new Error(data.error || 'Invalid channel catalogue');
-      const rows = data.items.map(item => ({
-        id: String(item.stream_id ?? item.id ?? ''),
-        name: item.name || item.title || 'Live channel',
-        category: item.category_name || item.categoryName || 'Other',
-        logo: item.stream_icon || item.logo || ''
-      })).filter(item => item.id);
+      const [first, categoryData] = await Promise.all([
+        fetchPage(1),
+        getJson(API + '/api?action=get_live_categories&page=1&limit=500', {
+          signal: AbortSignal.timeout(15000), cache: 'no-store'
+        }).catch(() => ({ items: [] }))
+      ]);
+      const categoryRows = Array.isArray(categoryData.items) ? categoryData.items : [];
+      const categoryMap = new Map(categoryRows.map(item => [
+        String(item.category_id ?? item.categoryId ?? ''),
+        item.category_name || item.name || 'Other'
+      ]));
+      const rows = normalizeChannels(first.items, categoryMap);
+      setCategories(categoryRows);
       setChannels(rows);
-      setCatalogTotal(Number(data.total || rows.length));
+      setCatalogTotal(Number(first.total || rows.length));
+      setPage(1);
       setLastUpdated(new Date().toLocaleTimeString());
-      if (!selectedId && rows.length) setSelectedId(rows[0].id);
+      // Deliberately do not auto-play the first catalogue entry. Production waits
+      // for an explicit user channel selection; the first entry may not be playable.
+      setSelectedId('');
+      setPlayerStatus('Choose a channel to begin.');
     } catch (err) {
       setError('Could not load channels: ' + (err?.message || err));
     } finally {
       setLoading(false);
     }
-  }, [selectedId]);
+  }, [fetchPage]);
 
-  useEffect(() => { loadChannels(); }, []);
+  const loadMore = useCallback(async () => {
+    if (loadingMore || channels.length >= catalogTotal) return;
+    setLoadingMore(true);
+    setError('');
+    try {
+      const nextPage = page + 1;
+      const data = await fetchPage(nextPage);
+      const categoryMap = new Map(categories.map(item => [
+        String(item.category_id ?? item.categoryId ?? ''),
+        item.category_name || item.name || 'Other'
+      ]));
+      const additions = normalizeChannels(data.items, categoryMap);
+      setChannels(previous => {
+        const byId = new Map(previous.map(channel => [channel.id, channel]));
+        additions.forEach(channel => byId.set(channel.id, channel));
+        return Array.from(byId.values());
+      });
+      setCatalogTotal(Number(data.total || catalogTotal));
+      setPage(nextPage);
+    } catch (err) {
+      setError('Could not load page ' + (page + 1) + ': ' + (err?.message || err));
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [loadingMore, channels.length, catalogTotal, page, fetchPage, categories]);
+
+  useEffect(() => { loadChannels(); }, [loadChannels]);
 
   const filtered = useMemo(() => {
     const term = query.trim().toLowerCase();
-    return term ? channels.filter(channel => (channel.name + ' ' + channel.category).toLowerCase().includes(term)) : channels;
+    return term ? channels.filter(channel =>
+      (channel.name + ' ' + channel.category).toLowerCase().includes(term)
+    ) : channels;
   }, [channels, query]);
 
   const selected = channels.find(channel => channel.id === selectedId) || null;
@@ -70,7 +139,7 @@ export default function App() {
           <div><small>01 / BASELINE</small><h2>Live player</h2></div>
           <span className="baseline-tag">Original player logic</span>
         </div>
-        {selected ? <LivePlayer channel={selected} onStatus={setPlayerStatus} /> :
+        {selected ? <LivePlayer key={selected.id} channel={selected} onStatus={setPlayerStatus} /> :
           <div className="empty-player">Select a channel below to test playback.</div>}
       </section>
 
@@ -81,18 +150,24 @@ export default function App() {
             <button className="refresh" onClick={loadChannels} disabled={loading}>{loading ? 'Loading…' : '↻ Refresh'}</button>
           </div>
           <input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search channel or category…" />
-          <div className="catalog-meta">{filtered.length} shown · {catalogTotal.toLocaleString()} total in API catalogue</div>
+          <div className="catalog-meta">{filtered.length} shown · {catalogTotal.toLocaleString()} total · page {page}</div>
           {error && <div className="error">{error}</div>}
           <div className="channel-list">
             {filtered.map(channel => (
-              <button key={channel.id} className={'channel-row ' + (channel.id === selectedId ? 'active' : '')} onClick={() => setSelectedId(channel.id)}>
+              <button key={channel.id} className={'channel-row ' + (channel.id === selectedId ? 'active' : '')} onClick={() => {
+                setSelectedId(channel.id);
+                setPlayerStatus('Connecting to ' + channel.name + '…');
+              }}>
                 <span className="channel-logo">{channel.logo ? <img src={channel.logo} alt="" loading="lazy" /> : 'TV'}</span>
                 <span className="channel-copy"><b>{channel.name}</b><small>{channel.category} · ID {channel.id}</small></span>
                 <span className="select-mark">{channel.id === selectedId ? '●' : '○'}</span>
               </button>
             ))}
-            {!loading && !filtered.length && <div className="empty-list">No matching channels in the first 100 catalogue entries.</div>}
+            {!loading && !filtered.length && <div className="empty-list">No matching channels in the loaded pages.</div>}
           </div>
+          {channels.length < catalogTotal && <button className="refresh" onClick={loadMore} disabled={loadingMore || loading}>
+            {loadingMore ? 'Loading next page…' : 'Load next 100 channels'}
+          </button>}
         </div>
 
         <aside className="lab-panel diagnostics">
@@ -101,8 +176,9 @@ export default function App() {
           <div className="diagnostic-line"><span>Channel ID</span><b>{selected?.id || '—'}</b></div>
           <div className="diagnostic-line"><span>Player status</span><b className="status-value">{playerStatus}</b></div>
           <div className="diagnostic-line"><span>Browser MSE</span><b>{typeof window !== 'undefined' && 'MediaSource' in window ? 'Available' : 'Unavailable'}</b></div>
+          <div className="diagnostic-line"><span>Loaded channels</span><b>{channels.length.toLocaleString()} / {catalogTotal.toLocaleString()}</b></div>
           <div className="diagnostic-line"><span>Catalogue refreshed</span><b>{lastUpdated || 'Not yet'}</b></div>
-          <div className="diagnostic-note">This first stage intentionally uses the existing live player path without changing its buffering or transport behavior.</div>
+          <div className="diagnostic-note">The catalogue now uses production JOKSTREAM's API routes, canonical stream IDs, field normalization and category mapping. Playback URL and mpegts.js settings remain identical to production.</div>
         </aside>
       </section>
 
