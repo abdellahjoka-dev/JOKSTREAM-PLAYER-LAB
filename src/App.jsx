@@ -125,33 +125,41 @@ export default function App() {
 
   const selected = channels.find(channel => channel.id === selectedId) || null;
 
-  // Short browser-origin probe of the exact relay URL used by the player.
-  // Read only the first chunk, then immediately cancel the stream.
+  // Diagnose response headers and first stream bytes separately.
+  // This is read-only and immediately cancels after the first chunk.
   const testStreamPath = async () => {
     if (!selected?.id || probing) return;
     setProbing(true);
-    setPathProbe('Requesting relay stream…');
+    setPathProbe('Waiting for relay response headers…');
     const controller = new AbortController();
     let reader;
-    const timeout = window.setTimeout(() => controller.abort(), 10000);
+    let timer;
+    let stage = 'headers';
     try {
       const url = 'https://jokstream-audio-relay.onrender.com/audio/live/' +
         encodeURIComponent(selected.id) + '.ts';
+      timer = window.setTimeout(() => controller.abort(), 15000);
       const response = await fetch(url, { method: 'GET', cache: 'no-store', signal: controller.signal });
+      window.clearTimeout(timer);
       const type = response.headers.get('content-type') || 'unknown content-type';
       if (!response.ok) {
         const detail = await response.text().catch(() => '');
-        setPathProbe('HTTP ' + response.status + ' · ' + type + (detail ? ' · ' + detail.slice(0, 120) : ''));
+        setPathProbe('Relay replied HTTP ' + response.status + ' · ' + type +
+          (detail ? ' · ' + detail.slice(0, 120) : ''));
         return;
       }
       if (!response.body) {
-        setPathProbe('HTTP ' + response.status + ' · response has no readable body');
+        setPathProbe('HTTP ' + response.status + ' headers received · response has no readable body');
         return;
       }
       reader = response.body.getReader();
+      stage = 'first-byte';
+      setPathProbe('HTTP ' + response.status + ' headers received · waiting for first MPEG-TS bytes…');
+      timer = window.setTimeout(() => controller.abort(), 15000);
       const first = await reader.read();
+      window.clearTimeout(timer);
       if (first.done || !first.value?.byteLength) {
-        setPathProbe('HTTP ' + response.status + ' · no stream bytes received');
+        setPathProbe('HTTP ' + response.status + ' headers received · stream ended without data');
       } else {
         const bytes = first.value;
         const sync = Array.from(bytes.slice(0, Math.min(8, bytes.length)))
@@ -160,10 +168,16 @@ export default function App() {
           bytes.length + ' bytes · first bytes: ' + sync);
       }
     } catch (err) {
-      setPathProbe((err?.name === 'AbortError' ? 'Timed out after 10 seconds' :
-        'Request failed: ' + (err?.message || String(err))) + ' · Check relay reachability/CORS.');
+      const reason = err?.name === 'AbortError'
+        ? (stage === 'headers'
+          ? 'No HTTP response headers after 15 seconds'
+          : 'HTTP response headers arrived, but no stream bytes after 15 seconds')
+        : 'Request failed: ' + (err?.message || String(err));
+      setPathProbe(reason + (stage === 'headers'
+        ? ' · relay reachability, CORS or relay startup'
+        : ' · upstream stream or FFmpeg output'));
     } finally {
-      window.clearTimeout(timeout);
+      window.clearTimeout(timer);
       try { await reader?.cancel(); } catch {}
       controller.abort();
       setProbing(false);
