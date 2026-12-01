@@ -34,6 +34,7 @@ export default function App() {
   const videoRef = useRef(null);
   const engineRef = useRef(null);
   const startedAt = useRef(0);
+  const playGeneration = useRef(0);
   const [channels, setChannels] = useState([]);
   const [selected, setSelected] = useState(-1);
   const [search, setSearch] = useState('');
@@ -46,6 +47,8 @@ export default function App() {
 
   const log = message => setLogs(prev => [new Date().toLocaleTimeString() + ' · ' + message, ...prev].slice(0, 40));
   const stop = () => {
+    playGeneration.current += 1;
+    try { engineRef.current?.pause(); } catch {}
     try { engineRef.current?.destroy(); } catch {}
     engineRef.current = null;
     const video = videoRef.current;
@@ -81,6 +84,7 @@ export default function App() {
     const channel = channels[index];
     if (!channel || busy) return;
     stop();
+    const generation = playGeneration.current;
     setBusy(true);
     setSelected(index);
     setMode(pipeline);
@@ -124,14 +128,20 @@ export default function App() {
       player.attachMediaElement(videoRef.current);
       player.load();
       await player.play();
+      if (generation !== playGeneration.current) return;
       setStatus(pipeline === 'aac' ? 'يعمل عبر محول AAC التجريبي.' : 'يعمل مباشرة من رابط M3U الأصلي.');
     } catch (e) {
+      if (generation !== playGeneration.current || e?.name === 'AbortError' || /interrupted by a call to pause/i.test(e?.message || '')) {
+        log('IGNORED · obsolete play request cancelled during stream switch/stop');
+        return;
+      }
       setStatus('تعذر بدء التشغيل: ' + (e.message || e));
       log('START ERROR · ' + (e.message || e));
-    } finally { setBusy(false); }
+    } finally { if (generation === playGeneration.current) setBusy(false); }
   };
 
   const onPlaying = () => {
+    if (mode === 'idle') return;
     const elapsed = ((performance.now() - startedAt.current) / 1000).toFixed(2);
     setMetrics(m => ({ ...m, firstFrame: elapsed + ' s' }));
     setStatus('الصورة تعمل · ' + (mode === 'aac' ? 'AAC TEST' : 'ORIGINAL'));
