@@ -1,3 +1,4 @@
+import DirectTuliproxTest from './DirectTuliproxTest.jsx';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import LivePlayer from './LivePlayer.jsx';
 
@@ -194,6 +195,8 @@ export default function App() {
         </div>
         <div className="lab-status"><i /> LAB ONLY</div>
       </header>
+
+      <DirectTuliproxTest />
 
       <section className="lab-player-card">
         <div className="section-heading">
