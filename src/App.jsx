@@ -249,6 +249,8 @@ export default function App() {
       'JOKSTREAM PLAYER LAB · DIAGNOSTIC REPORT',
       'Generated: ' + new Date().toISOString(),
       'Catalogue: ' + channels.length + ' channels · ' + categories.length + ' categories',
+      'Upstream: Tuliprox 3.3.216 · latest import: 76,778 channels / 213 groups / 0 input errors · output target success (deployment log)',
+      'Roadmap: Phase 4 playback verification · Phase 5 weak-network recovery · Phase 6 device/endurance testing',
       'Last catalogue update: ' + lastUpdated,
       'Selected channel: ' + (selected?.name || 'None') + ' · ID ' + (selected?.stream_id || '—'),
       'Playback mode: ' + mode,
@@ -279,10 +281,27 @@ export default function App() {
       <div>
         <div className="lab-kicker">INDEPENDENT STREAMING TEST ENVIRONMENT</div>
         <h1>JOKSTREAM <span>PLAYER LAB</span></h1>
-        <p>Live playback diagnostics · transport comparison · codec and buffer analysis</p>
+        <p>Live playback diagnostics · Tuliprox upstream · transport, codec and recovery tests</p>
       </div>
-      <span className="lab-pill">{loading ? 'CONNECTING' : 'GATEWAY CONNECTED'}</span>
+      <span className="lab-pill">{loading ? 'CONNECTING' : 'TULIPROX TEST LINK'}</span>
     </header>
+
+    <section className="lab-card progress-card">
+      <div className="lab-section-title"><div><small>TEST ROADMAP · 6 PHASES</small><h2>Verified progress</h2></div><b>PHASE 4 / 6</b></div>
+      <div className="verified-summary">
+        <div><strong>PASS · Tuliprox connection</strong><span>Version 3.3.216 started successfully on Render.</span></div>
+        <div><strong>PASS · Provider catalogue import</strong><span>76,778 channels · 213 groups · 0 input errors in the latest completed run.</span></div>
+        <div><strong>PASS · Tuliprox output target</strong><span>The jokstream_output target reported success.</span></div>
+        <div className="pending-summary"><strong>NOT YET VERIFIED · Player playback</strong><span>Real channel playback, first-frame timing and sustained audio/video still need confirmation in this lab.</span></div>
+      </div>
+      <div className="phase-track">
+        <div className="phase-item done"><b>01–03</b><span>Provider and catalogue foundation</span><em>Infrastructure checks passed</em></div>
+        <div className="phase-item current"><b>04 · CURRENT</b><span>Live playback verification</span><em>MPEG-TS · HLS · audio</em></div>
+        <div className="phase-item"><b>05 · NEXT</b><span>Recovery under weak networks</span><em>Reconnect · buffering · bounded retries</em></div>
+        <div className="phase-item"><b>06 · FINAL</b><span>Device and endurance checks</span><em>Mobile browsers · long-session stability</em></div>
+      </div>
+      <p className="lab-hint">The PASS labels above refer to Tuliprox deployment logs, not to successful playback. The lab records playback as passed only after the video element reaches PLAYING and telemetry confirms media data.</p>
+    </section>
 
     <section className="lab-card player-card">
       <div className="lab-section-title">
