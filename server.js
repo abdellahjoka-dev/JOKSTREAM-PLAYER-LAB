@@ -26,9 +26,39 @@ function xtreamUrl(action) {
 const catalogCache = new Map();
 const catalogInflight = new Map();
 const catalogStats = {
-  get_live_categories: { hit: 0, miss: 0, coalesced: 0, stale: 0, upstreamFetches: 0 },
-  get_live_streams: { hit: 0, miss: 0, coalesced: 0, stale: 0, upstreamFetches: 0 }
+  get_live_categories: { hit: 0, miss: 0, coalesced: 0, stale: 0, retries: 0, upstreamFetches: 0, lastSuccessAt: null, lastError: null },
+  get_live_streams: { hit: 0, miss: 0, coalesced: 0, stale: 0, retries: 0, upstreamFetches: 0, lastSuccessAt: null, lastError: null }
 };
+const CATALOG_RETRY_DELAYS = [1000, 2000, 3500, 5000, 7000, 10000, 14000, 16000];
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+async function fetchCatalogWhenReady(action) {
+  let lastError;
+  for (let attempt = 0; attempt <= CATALOG_RETRY_DELAYS.length; attempt += 1) {
+    try {
+      const upstream = await fetch(xtreamUrl(action), {
+        headers: { accept: 'application/json' },
+        signal: AbortSignal.timeout(8000)
+      });
+      const body = await upstream.text();
+      if (!upstream.ok) throw new Error('Upstream HTTP ' + upstream.status + ' · ' + body.slice(0, 180));
+      let data;
+      try { data = JSON.parse(body); } catch { throw new Error('Tuliprox returned non-JSON catalogue data'); }
+      if (!Array.isArray(data)) throw new Error('Unexpected Tuliprox catalogue shape');
+      if (data.length === 0) throw new Error('Tuliprox catalogue is not ready yet (empty ' + action + ')');
+      catalogStats[action].lastSuccessAt = new Date().toISOString();
+      catalogStats[action].lastError = null;
+      return data;
+    } catch (error) {
+      lastError = error;
+      catalogStats[action].lastError = String(error?.message || error).slice(0, 220);
+      if (attempt >= CATALOG_RETRY_DELAYS.length) break;
+      catalogStats[action].retries += 1;
+      await sleep(CATALOG_RETRY_DELAYS[attempt]);
+    }
+  }
+  throw lastError || new Error('Tuliprox catalogue did not become ready');
+}
 async function catalog(res, action) {
   if (!credentialsReady()) return send(res, 503, { error: 'Tuliprox output credentials are not configured on this test service.' });
   const ttl = action === 'get_live_categories' ? 15 * 60 * 1000 : 5 * 60 * 1000;
@@ -51,15 +81,7 @@ async function catalog(res, action) {
   catalogStats[action].miss += 1;
   catalogStats[action].upstreamFetches += 1;
   const request = (async () => {
-    const upstream = await fetch(xtreamUrl(action), {
-      headers: { accept: 'application/json' },
-      signal: AbortSignal.timeout(25000)
-    });
-    const text = await upstream.text();
-    if (!upstream.ok) throw new Error('Upstream HTTP ' + upstream.status + ' · ' + text.slice(0, 250));
-    let data;
-    try { data = JSON.parse(text); } catch { throw new Error('Tuliprox returned non-JSON catalogue data'); }
-    if (!Array.isArray(data)) throw new Error('Unexpected Tuliprox catalogue shape');
+    const data = await fetchCatalogWhenReady(action);
     catalogCache.set(action, { data, savedAt: Date.now() });
     return data;
   })();
@@ -137,6 +159,7 @@ const server = http.createServer(async (req, res) => {
       const entry = catalogCache.get(action);
       cache[action] = {
         ...stats,
+        ready: Boolean(entry && entry.data?.length),
         cached: Boolean(entry),
         ageSeconds: entry ? Math.max(0, Math.round((Date.now() - entry.savedAt) / 1000)) : null,
         inFlight: catalogInflight.has(action)
