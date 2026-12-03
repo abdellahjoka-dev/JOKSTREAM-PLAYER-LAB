@@ -1,54 +1,53 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import mpegts from 'mpegts.js';
+import Hls from 'hls.js';
 import './Lab.css';
 
-const AAC_ENDPOINT = 'https://jokstream-aac-lab.onrender.com/aac';
+const GATEWAY = 'https://iptv-provider-gateway.abdonarjah.workers.dev';
 
-function parseM3U(text) {
-  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
-  const out = [];
-  let meta = '';
-  for (const raw of lines) {
-    const line = raw.trim();
-    if (!line) continue;
-    if (line.startsWith('#EXTINF')) { meta = line; continue; }
-    if (line.startsWith('#')) continue;
-    if (/^https?:\/\//i.test(line) && meta) {
-      const attr = name => (meta.match(new RegExp(name + '="([^"]*)"', 'i')) || [])[1] || '';
-      const comma = meta.indexOf(',');
-      const title = comma >= 0 ? meta.slice(comma + 1).trim() : '';
-      out.push({
-        id: attr('tvg-id') || String(out.length + 1),
-        name: attr('tvg-name') || title || 'Channel ' + (out.length + 1),
-        group: attr('group-title') || 'Other',
-        logo: attr('tvg-logo'),
-        url: line
-      });
-      meta = '';
-    }
+async function gatewayJson(action, username, password, extra = {}) {
+  const url = new URL('/player_api.php', GATEWAY);
+  url.searchParams.set('username', username.trim());
+  url.searchParams.set('password', password);
+  url.searchParams.set('action', action);
+  for (const [key, value] of Object.entries(extra)) {
+    if (value !== undefined && value !== null && value !== '') url.searchParams.set(key, String(value));
   }
-  return out;
+  const response = await fetch(url, { method: 'GET', cache: 'no-store' });
+  const body = await response.text();
+  let data;
+  try { data = JSON.parse(body); } catch { throw new Error('استجابة غير مفهومة من وسيط Cloudflare (HTTP ' + response.status + ').'); }
+  if (!response.ok) throw new Error(data?.error || 'رفض الوسيط الطلب (HTTP ' + response.status + ').');
+  if (data?.user_info?.auth === 0) throw new Error('بيانات دخول Gateway غير صحيحة.');
+  if (data?.error) throw new Error(data.error);
+  return data;
+}
+
+function streamExtension(channel) {
+  const ext = String(channel.container_extension || channel.stream_type || 'ts').replace(/^\\./, '').toLowerCase();
+  return /^[a-z0-9]{2,8}$/.test(ext) ? ext : 'ts';
 }
 
 export default function App() {
   const videoRef = useRef(null);
   const engineRef = useRef(null);
   const startedAt = useRef(0);
-  const playGeneration = useRef(0);
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
   const [channels, setChannels] = useState([]);
-  const [selected, setSelected] = useState(-1);
+  const [categories, setCategories] = useState([]);
+  const [category, setCategory] = useState('all');
+  const [selected, setSelected] = useState(null);
   const [search, setSearch] = useState('');
-  const [mode, setMode] = useState('idle');
-  const [status, setStatus] = useState('حمّل ملف M3U لبدء الاختبار.');
-  const [logs, setLogs] = useState([]);
-  const [metrics, setMetrics] = useState({ firstFrame: '—', buffer: '—', currentTime: '—', ready: '—' });
-  const [fileName, setFileName] = useState('');
+  const [status, setStatus] = useState('أدخل بيانات دخول Gateway ثم اضغط اتصال.');
+  const [connected, setConnected] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [logs, setLogs] = useState([]);
+  const [metrics, setMetrics] = useState({ firstFrame: '—', buffer: '—', currentTime: '—', codecs: '—' });
 
   const log = message => setLogs(prev => [new Date().toLocaleTimeString() + ' · ' + message, ...prev].slice(0, 40));
+
   const stop = () => {
-    playGeneration.current += 1;
-    try { engineRef.current?.pause(); } catch {}
     try { engineRef.current?.destroy(); } catch {}
     engineRef.current = null;
     const video = videoRef.current;
@@ -57,147 +56,168 @@ export default function App() {
 
   useEffect(() => () => { try { engineRef.current?.destroy(); } catch {} }, []);
 
-  const filtered = useMemo(() => {
+  const visibleChannels = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return q ? channels.map((c,i)=>({...c,_i:i})).filter(c => (c.name+' '+c.group+' '+c.id).toLowerCase().includes(q)) : channels.map((c,i)=>({...c,_i:i}));
-  }, [channels, search]);
+    return channels.filter(c => {
+      const inCategory = category === 'all' || String(c.category_id ?? '') === String(category);
+      const matches = !q || [c.name, c.stream_id, c.category_name].some(v => String(v || '').toLowerCase().includes(q));
+      return inCategory && matches;
+    });
+  }, [channels, category, search]);
 
-  const loadFile = async file => {
-    if (!file) return;
+  const connect = async () => {
+    if (!username.trim() || !password) { setStatus('أدخل اسم مستخدم Gateway وكلمة مروره.'); return; }
     setBusy(true);
+    setStatus('نتحقق من الاتصال بوسيط Cloudflare…');
+    setLogs([]);
+    stop();
     try {
-      const text = await file.text();
-      const parsed = parseM3U(text);
-      if (!parsed.length) throw new Error('لم أعثر على روابط قنوات داخل الملف. تأكد أنه ملف M3U صالح.');
-      stop();
-      setChannels(parsed);
-      setSelected(-1);
-      setFileName(file.name);
-      setLogs([]);
-      setStatus('تم تحميل ' + parsed.length.toLocaleString() + ' قناة. اختر قناة للاختبار.');
-      log('M3U loaded: ' + parsed.length + ' channels · ' + file.name);
-    } catch (e) { setStatus(e.message || String(e)); }
-    finally { setBusy(false); }
+      const auth = await gatewayJson('', username, password);
+      if (auth?.user_info?.auth !== 1) throw new Error('لم يتم قبول بيانات Gateway.');
+      log('Cloudflare Worker authenticated · provider status: ' + (auth.user_info.status || 'unknown'));
+      setStatus('تم الاتصال. نحمل تصنيفات القنوات…');
+      const cats = await gatewayJson('get_live_categories', username, password);
+      const streams = await gatewayJson('get_live_streams', username, password);
+      if (!Array.isArray(streams)) throw new Error('الوسيط لم يرجع قائمة قنوات صالحة.');
+      setCategories(Array.isArray(cats) ? cats : []);
+      setChannels(streams);
+      setCategory('all');
+      setSelected(null);
+      setConnected(true);
+      setStatus('اتصال ناجح عبر Cloudflare · تم تحميل ' + streams.length.toLocaleString() + ' قناة.');
+      log('Live catalog loaded · ' + streams.length + ' channels · ' + (Array.isArray(cats) ? cats.length : 0) + ' categories');
+    } catch (error) {
+      setConnected(false);
+      setStatus('فشل الاتصال: ' + (error.message || error));
+      log('GATEWAY ERROR · ' + (error.message || error));
+    } finally { setBusy(false); }
   };
 
-  const play = async (index, pipeline) => {
-    const channel = channels[index];
+  const makeStreamUrl = channel => {
+    const ext = streamExtension(channel);
+    return GATEWAY + '/live/' + encodeURIComponent(username.trim()) + '/' + encodeURIComponent(password) + '/' + encodeURIComponent(String(channel.stream_id)) + '.' + ext;
+  };
+
+  const play = async channel => {
     if (!channel || busy) return;
     stop();
-    const generation = playGeneration.current;
+    setSelected(channel);
     setBusy(true);
-    setSelected(index);
-    setMode(pipeline);
-    setMetrics({ firstFrame: 'جاري القياس…', buffer: '—', currentTime: '—', ready: '—' });
-    setStatus(pipeline === 'aac' ? 'تشغيل مسار AAC التجريبي المستقل…' : 'الاتصال المباشر بـ Tuliprox…');
+    setMetrics({ firstFrame: 'جاري القياس…', buffer: '—', currentTime: '—', codecs: '—' });
     startedAt.current = performance.now();
-    log((pipeline === 'aac' ? 'AAC TEST' : 'ORIGINAL') + ' started · ' + channel.name);
+    const url = makeStreamUrl(channel);
+    const ext = streamExtension(channel);
+    const isHls = ext === 'm3u8';
+    setStatus('الاتصال بالقناة عبر Cloudflare…');
+    log('PLAY REQUEST · channel id ' + channel.stream_id + ' · .' + ext);
+    const video = videoRef.current;
     try {
-      const source = pipeline === 'aac'
-        ? AAC_ENDPOINT + '?url=' + encodeURIComponent(channel.url)
-        : channel.url;
-      if (!mpegts.isSupported()) throw new Error('هذا المتصفح لا يدعم Media Source Extensions اللازمة لتشغيل MPEG-TS.');
-      const player = mpegts.createPlayer(
-        { type: 'mpegts', isLive: true, url: source, cors: true },
-        {
+      if (isHls) {
+        if (Hls.isSupported()) {
+          const hls = new Hls({ enableWorker: true, lowLatencyMode: false, backBufferLength: 30 });
+          engineRef.current = hls;
+          hls.on(Hls.Events.ERROR, (_, data) => {
+            const message = [data.type, data.details, data.response?.code, data.reason].filter(Boolean).join(' / ');
+            log('HLS ERROR · ' + message);
+            if (data.fatal) setStatus('خطأ HLS: ' + message);
+          });
+          hls.on(Hls.Events.MANIFEST_PARSED, () => { setStatus('تم تحميل HLS manifest عبر Cloudflare.'); log('HLS MANIFEST PARSED'); });
+          hls.loadSource(url);
+          hls.attachMedia(video);
+        } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+          video.src = url;
+        } else throw new Error('هذا المتصفح لا يدعم HLS.');
+      } else {
+        if (!mpegts.isSupported()) throw new Error('المتصفح لا يدعم تشغيل MPEG-TS عبر Media Source Extensions.');
+        const player = mpegts.createPlayer({ type: 'mpegts', isLive: true, url, cors: true }, {
           enableWorker: true,
           enableStashBuffer: true,
           stashInitialSize: 384 * 1024,
           lazyLoad: false,
           liveBufferLatencyChasing: true,
-          liveBufferLatencyMaxLatency: 12,
-          liveBufferLatencyMinRemain: 3,
+          liveBufferLatencyMaxLatency: 15,
+          liveBufferLatencyMinRemain: 4,
           autoCleanupSourceBuffer: true,
-          autoCleanupMaxBackwardDuration: 30,
-          autoCleanupMinBackwardDuration: 10
-        }
-      );
-      engineRef.current = player;
-      player.on(mpegts.Events.ERROR, (type, detail, info) => {
-        const message = [type, detail, info?.code, info?.msg].filter(Boolean).join(' / ');
-        setStatus('خطأ في البث: ' + message);
-        log('PLAYER ERROR · ' + message);
-      });
-      player.on(mpegts.Events.MEDIA_INFO, info => {
-        log('MEDIA INFO · video=' + (info.videoCodec || 'unknown') + ' · audio=' + (info.audioCodec || 'unknown'));
-        setMetrics(m => ({ ...m, ready: (info.videoCodec || '?') + ' / ' + (info.audioCodec || '?') }));
-      });
-      player.on(mpegts.Events.STATISTICS_INFO, info => {
-        setMetrics(m => ({ ...m, buffer: videoRef.current ? Math.max(0, (videoRef.current.buffered.length ? videoRef.current.buffered.end(videoRef.current.buffered.length-1)-videoRef.current.currentTime : 0)).toFixed(1)+' s' : '—' }));
-      });
-      player.attachMediaElement(videoRef.current);
-      player.load();
-      await player.play();
-      if (generation !== playGeneration.current) return;
-      setStatus(pipeline === 'aac' ? 'يعمل عبر محول AAC التجريبي.' : 'يعمل مباشرة من رابط M3U الأصلي.');
-    } catch (e) {
-      if (generation !== playGeneration.current || e?.name === 'AbortError' || /interrupted by a call to pause/i.test(e?.message || '')) {
-        log('IGNORED · obsolete play request cancelled during stream switch/stop');
-        return;
+          autoCleanupMaxBackwardDuration: 45,
+          autoCleanupMinBackwardDuration: 15
+        });
+        engineRef.current = player;
+        player.on(mpegts.Events.ERROR, (type, detail, info) => {
+          const message = [type, detail, info?.code, info?.msg].filter(Boolean).join(' / ');
+          setStatus('خطأ MPEG-TS: ' + message);
+          log('MPEG-TS ERROR · ' + message);
+        });
+        player.on(mpegts.Events.MEDIA_INFO, info => {
+          setMetrics(m => ({ ...m, codecs: (info.videoCodec || '?') + ' / ' + (info.audioCodec || '?') }));
+          log('MEDIA INFO · video=' + (info.videoCodec || '?') + ' · audio=' + (info.audioCodec || '?'));
+        });
+        player.attachMediaElement(video);
+        player.load();
       }
-      setStatus('تعذر بدء التشغيل: ' + (e.message || e));
-      log('START ERROR · ' + (e.message || e));
-    } finally { if (generation === playGeneration.current) setBusy(false); }
+      video.playsInline = true;
+      video.muted = false;
+      await video.play().catch(() => setStatus('تم الاتصال بالمصدر. اضغط تشغيل داخل نافذة الفيديو لبدء البث.'));
+    } catch (error) {
+      setStatus('تعذر بدء القناة: ' + (error.message || error));
+      log('PLAYER START ERROR · ' + (error.message || error));
+    } finally { setBusy(false); }
   };
 
   const onPlaying = () => {
-    if (mode === 'idle') return;
     const elapsed = ((performance.now() - startedAt.current) / 1000).toFixed(2);
     setMetrics(m => ({ ...m, firstFrame: elapsed + ' s' }));
-    setStatus('الصورة تعمل · ' + (mode === 'aac' ? 'AAC TEST' : 'ORIGINAL'));
-    log('PLAYING · first playback event in ' + elapsed + ' s');
+    setStatus('القناة تعمل عبر وسيط Cloudflare.');
+    log('PLAYING · first frame event ' + elapsed + ' s');
   };
-  const onWaiting = () => { setStatus('توقف مؤقت / انتظار بيانات البث…'); log('BUFFERING / WAITING'); };
-  const onStalled = () => { setStatus('الشبكة لم تزود المشغل ببيانات جديدة (stalled).'); log('STALLED'); };
   const onTime = () => {
     const v = videoRef.current;
     if (!v) return;
-    const ahead = v.buffered.length ? Math.max(0, v.buffered.end(v.buffered.length-1)-v.currentTime) : 0;
-    setMetrics(m => ({ ...m, buffer: ahead.toFixed(1)+' s', currentTime: Number.isFinite(v.currentTime) ? v.currentTime.toFixed(1)+' s' : '—' }));
+    const ahead = v.buffered.length ? Math.max(0, v.buffered.end(v.buffered.length - 1) - v.currentTime) : 0;
+    setMetrics(m => ({ ...m, buffer: ahead.toFixed(1) + ' s', currentTime: Number.isFinite(v.currentTime) ? v.currentTime.toFixed(1) + ' s' : '—' }));
   };
 
   return <main className="lab-root">
     <header className="lab-top">
-      <div><div className="lab-kicker">INDEPENDENT STREAMING EXPERIMENT</div><h1>PLAYER <span>LAB</span></h1><p>مختبر مستقل لاختبار روابط M3U والبث الأصلي وتحويل AAC دون الاعتماد على الموقع الرئيسي.</p></div>
-      <span className="lab-pill">ISOLATED TEST</span>
+      <div><div className="lab-kicker">CLOUDFLARE GATEWAY / LIVE TEST</div><h1>PLAYER <span>LAB</span></h1><p>مختبر بث مستقل يتصل بوسيط Cloudflare مباشرة، دون كشف بيانات المزود الأصلي.</p></div>
+      <span className="lab-pill">{connected ? 'GATEWAY CONNECTED' : 'ISOLATED TEST'}</span>
     </header>
 
     <section className="lab-card">
-      <div className="lab-section-title"><div><small>01 / SOURCE</small><h2>ملف قائمة القنوات M3U</h2></div><b>{channels.length.toLocaleString()} قناة</b></div>
-      <label className="upload-zone">
-        <input type="file" accept=".m3u,.m3u8,audio/x-mpegurl,application/vnd.apple.mpegurl,text/plain" onChange={e=>loadFile(e.target.files?.[0])} />
-        <strong>{busy ? 'جارٍ التحضير…' : 'اختر ملف playlist.m3u من هاتفك'}</strong>
-        <span>{fileName || 'تتم قراءة الملف محلياً في المتصفح، ولا يتم رفعه إلى خادم المختبر.'}</span>
-      </label>
-      <p className="lab-hint">يتم الاحتفاظ بروابط القنوات داخل جلسة المتصفح فقط. لا نعرض بيانات الدخول في سجل التشخيص.</p>
+      <div className="lab-section-title"><div><small>01 / CLOUDFLARE EDGE</small><h2>الاتصال بالوسيط</h2></div><b>{connected ? 'متصل' : 'غير متصل'}</b></div>
+      <div className="lab-hint">عنوان الوسيط: {GATEWAY}</div>
+      <div className="gateway-fields">
+        <label>Gateway username<input autoComplete="username" value={username} onChange={e=>setUsername(e.target.value)} placeholder="اسم مستخدم Gateway" /></label>
+        <label>Gateway password<input autoComplete="current-password" type="password" value={password} onChange={e=>setPassword(e.target.value)} placeholder="كلمة مرور Gateway" /></label>
+      </div>
+      <div className="lab-actions"><button disabled={busy} onClick={connect}>{busy ? 'جارٍ الاتصال…' : 'اتصال وتحميل القنوات'}</button><button className="stop-button" disabled={!connected || busy} onClick={()=>{stop();setConnected(false);setChannels([]);setCategories([]);setSelected(null);setStatus('تم قطع الاتصال.');}}>قطع الاتصال</button></div>
+      <p className="lab-hint">بيانات Gateway تُستخدم في هذه الجلسة فقط ولا تُحفظ في الموقع أو تُرسل إلى أي جهة أخرى. لا تضع بيانات المزود الأصلي هنا.</p>
     </section>
 
     <section className="lab-card">
-      <div className="lab-section-title"><div><small>02 / PLAYER</small><h2>اختبار التشغيل المقارن</h2></div><span className="lab-mode">{mode === 'aac' ? 'AAC PIPELINE' : mode === 'original' ? 'DIRECT M3U' : 'READY'}</span></div>
-      <video ref={videoRef} className="lab-video" controls playsInline preload="none" onPlaying={onPlaying} onWaiting={onWaiting} onStalled={onStalled} onTimeUpdate={onTime} />
+      <div className="lab-section-title"><div><small>02 / LIVE PLAYER</small><h2>مشغل القنوات</h2></div><span className="lab-mode">{selected ? (streamExtension(selected) === 'm3u8' ? 'HLS' : 'MPEG-TS') : 'READY'}</span></div>
+      <video ref={videoRef} className="lab-video" controls playsInline preload="none" onPlaying={onPlaying} onWaiting={()=>{setStatus('انتظار بيانات البث…');log('BUFFERING / WAITING');}} onStalled={()=>{setStatus('توقف وصول البيانات من المصدر.');log('STALLED');}} onTimeUpdate={onTime} />
       <div className="lab-status">{status}</div>
-      {selected >= 0 && channels[selected] && <div className="selected-channel"><b>{channels[selected].name}</b><span>{channels[selected].group}</span></div>}
-      <div className="lab-actions">
-        <button disabled={selected<0 || busy} onClick={()=>play(selected,'original')}>▶ تشغيل المصدر الأصلي</button>
-        <button className="aac-button" disabled={selected<0 || busy} onClick={()=>play(selected,'aac')}>♫ اختبار AAC الجديد</button>
-        <button className="stop-button" onClick={()=>{stop();setMode('idle');setStatus('تم إيقاف الاختبار.');log('STOPPED');}}>إيقاف</button>
-      </div>
-      <p className="lab-hint">الأصلي يطلب رابط /m3u-stream/ مباشرة. زر AAC يمر عبر خدمة FFmpeg مستقلة داخل المختبر لتحويل الصوت إلى AAC مع إبقاء الفيديو دون إعادة ترميز.</p>
+      {selected && <div className="selected-channel"><b>{selected.name}</b><span>{selected.category_name || selected.category_id || 'Live'}</span></div>}
+      <div className="lab-actions"><button disabled={!selected || busy} onClick={()=>play(selected)}>▶ إعادة تشغيل القناة</button><button className="stop-button" onClick={()=>{stop();setStatus('تم إيقاف التشغيل.');log('PLAYER STOPPED');}}>إيقاف</button></div>
+      <p className="lab-hint">HLS يُشغّل عبر hls.js أو المشغل الأصلي للجهاز عند توفر رابط m3u8. بقية الامتدادات تُختبر عبر mpegts.js. لا نحول TS إلى HLS تلقائيًا.</p>
     </section>
 
     <section className="lab-grid">
       <div className="lab-card">
-        <div className="lab-section-title"><div><small>03 / CHANNELS</small><h2>القنوات</h2></div></div>
-        <input className="lab-search" value={search} onChange={e=>setSearch(e.target.value)} placeholder="ابحث عن قناة أو بلد…" />
-        <div className="lab-list">{filtered.slice(0,500).map(c=><button key={c._i} className={'lab-channel '+(selected===c._i?'chosen':'')} onClick={()=>{setSelected(c._i);setStatus('تم اختيار '+c.name+' · اختر طريقة التشغيل.')}}><span><b>{c.name}</b><small>{c.group}</small></span><i>{selected===c._i?'●':'○'}</i></button>)}</div>
-        {filtered.length>500 && <p className="lab-hint">يعرض أول 500 نتيجة من نتائج البحث لتجنب تحميل واجهة الهاتف.</p>}
+        <div className="lab-section-title"><div><small>03 / LIVE CATALOG</small><h2>القنوات</h2></div><b>{channels.length.toLocaleString()}</b></div>
+        <div className="gateway-filters">
+          <select value={category} onChange={e=>setCategory(e.target.value)}><option value="all">كل التصنيفات</option>{categories.map(c=><option key={c.category_id} value={String(c.category_id)}>{c.category_name}</option>)}</select>
+          <input className="lab-search" value={search} onChange={e=>setSearch(e.target.value)} placeholder="ابحث عن قناة…" />
+        </div>
+        <div className="lab-list">{visibleChannels.slice(0,500).map(c=><button key={c.stream_id} className={'lab-channel '+(selected?.stream_id===c.stream_id?'chosen':'')} onClick={()=>play(c)}><span><b>{c.name}</b><small>{c.category_name || c.category_id || 'Live'}</small></span><i>{selected?.stream_id===c.stream_id?'●':'○'}</i></button>)}</div>
+        {visibleChannels.length>500 && <p className="lab-hint">تظهر أول 500 نتيجة لتخفيف واجهة الهاتف. استخدم البحث لتضييق النتائج.</p>}
       </div>
       <aside className="lab-card">
-        <div className="lab-section-title"><div><small>04 / MEASUREMENTS</small><h2>قياسات الجلسة</h2></div></div>
-        {Object.entries({ 'أول تشغيل':metrics.firstFrame,'البيانات الوصفية':metrics.ready,'المخزن المؤقت':metrics.buffer,'موضع التشغيل':metrics.currentTime,'دعم MSE':mpegts.isSupported()?'متاح':'غير متاح' }).map(([k,v])=><div className="lab-metric" key={k}><span>{k}</span><b>{v}</b></div>)}
-        <div className="lab-log"><b>سجل الأخطاء والأحداث</b>{logs.length?logs.map((x,i)=><div key={i}>{x}</div>):<p>لا توجد أحداث بعد.</p>}</div>
+        <div className="lab-section-title"><div><small>04 / DIAGNOSTICS</small><h2>قياسات الجلسة</h2></div></div>
+        {Object.entries({ 'أول تشغيل':metrics.firstFrame,'الصوت / الفيديو':metrics.codecs,'المخزن المؤقت':metrics.buffer,'موضع التشغيل':metrics.currentTime,'دعم MPEG-TS':mpegts.isSupported()?'متاح':'غير متاح','دعم HLS.js':Hls.isSupported()?'متاح':'غير متاح' }).map(([k,v])=><div className="lab-metric" key={k}><span>{k}</span><b>{v}</b></div>)}
+        <div className="lab-log"><b>سجل الأحداث</b>{logs.length?logs.map((x,i)=><div key={i}>{x}</div>):<p>لا توجد أحداث بعد.</p>}</div>
       </aside>
     </section>
-    <footer className="lab-footer">PLAYER LAB · NO DEPENDENCY ON THE PRODUCTION WEBSITE</footer>
+    <footer className="lab-footer">PLAYER LAB · CLOUDFLARE EDGE ONLY · PROVIDER CREDENTIALS STAY SERVER-SIDE</footer>
   </main>;
 }
