@@ -1,0 +1,96 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Readable } from 'node:stream';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PORT = Number(process.env.PORT || 10000);
+const DIST = path.join(__dirname, 'dist');
+const UPSTREAM = (process.env.TULIPROX_BASE_URL || 'https://jokstream-tuliprox-engine-v6b1.onrender.com').replace(/\/+$/, '');
+const USER = process.env.JOKSTREAM_OUTPUT_USERNAME || '';
+const PASS = process.env.JOKSTREAM_OUTPUT_PASSWORD || '';
+
+function send(res, status, body, type = 'application/json; charset=utf-8') {
+  res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store' });
+  res.end(typeof body === 'string' ? body : JSON.stringify(body));
+}
+function credentialsReady() { return Boolean(USER && PASS && UPSTREAM); }
+function xtreamUrl(action) {
+  const u = new URL('/player_api.php', UPSTREAM);
+  u.searchParams.set('username', USER);
+  u.searchParams.set('password', PASS);
+  u.searchParams.set('action', action);
+  return u;
+}
+async function catalog(res, action) {
+  if (!credentialsReady()) return send(res, 503, { error: 'Tuliprox output credentials are not configured on this test service.' });
+  try {
+    const upstream = await fetch(xtreamUrl(action), { headers: { accept: 'application/json' } });
+    const text = await upstream.text();
+    if (!upstream.ok) return send(res, upstream.status, { error: 'Tuliprox catalogue request failed', upstreamStatus: upstream.status, detail: text.slice(0, 400) });
+    let data;
+    try { data = JSON.parse(text); } catch { return send(res, 502, { error: 'Tuliprox returned non-JSON catalogue data', detail: text.slice(0, 300) }); }
+    if (!Array.isArray(data)) return send(res, 502, { error: 'Unexpected Tuliprox catalogue shape', detail: JSON.stringify(data).slice(0, 300) });
+    send(res, 200, data);
+  } catch (error) {
+    send(res, 502, { error: 'Cannot reach Tuliprox', detail: error.message });
+  }
+}
+async function stream(req, res, id, ext) {
+  if (!credentialsReady()) return send(res, 503, { error: 'Tuliprox output credentials are not configured on this test service.' });
+  const safeId = encodeURIComponent(id);
+  const url = new URL('/live/' + encodeURIComponent(USER) + '/' + encodeURIComponent(PASS) + '/' + safeId + '.' + ext, UPSTREAM);
+  const headers = {};
+  if (req.headers.range) headers.range = req.headers.range;
+  if (req.headers['user-agent']) headers['user-agent'] = req.headers['user-agent'];
+  try {
+    const upstream = await fetch(url, { headers, redirect: 'follow' });
+    const responseHeaders = {};
+    for (const key of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'cache-control', 'etag', 'last-modified']) {
+      const value = upstream.headers.get(key);
+      if (value) responseHeaders[key] = value;
+    }
+    responseHeaders['cache-control'] = 'no-store';
+    res.writeHead(upstream.status, responseHeaders);
+    if (!upstream.body) return res.end();
+    Readable.fromWeb(upstream.body).pipe(res);
+    req.on('close', () => { try { upstream.body.cancel(); } catch {} });
+  } catch (error) {
+    if (!res.headersSent) send(res, 502, { error: 'Tuliprox stream proxy failed', detail: error.message });
+    else res.destroy(error);
+  }
+}
+const mime = { '.js':'text/javascript; charset=utf-8', '.css':'text/css; charset=utf-8', '.html':'text/html; charset=utf-8', '.svg':'image/svg+xml', '.png':'image/png', '.ico':'image/x-icon', '.woff2':'font/woff2' };
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://localhost');
+  if (url.pathname === '/health' || url.pathname === '/healthcheck') {
+    return send(res, 200, { service: 'JOKSTREAM PLAYER LAB', status: 'ok', upstream: UPSTREAM, credentialsConfigured: credentialsReady() });
+  }
+  if (url.pathname === '/api/live/categories') return catalog(res, 'get_live_categories');
+  if (url.pathname === '/api/live/streams') return catalog(res, 'get_live_streams');
+  const match = url.pathname.match(/^\/stream\/([0-9]+)\.([a-zA-Z0-9]{2,8})$/);
+  if (match) return stream(req, res, match[1], match[2].toLowerCase());
+
+  const relative = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname).replace(/^\/+/, '');
+  const file = path.resolve(DIST, relative);
+  if (!file.startsWith(DIST + path.sep) && file !== path.join(DIST, 'index.html')) return send(res, 403, 'Forbidden', 'text/plain');
+  fs.readFile(file, (error, data) => {
+    if (error) {
+      fs.readFile(path.join(DIST, 'index.html'), (fallbackError, html) => {
+        if (fallbackError) return send(res, 503, 'Player Lab build is not ready', 'text/plain');
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(html);
+      });
+      return;
+    }
+    res.writeHead(200, { 'content-type': mime[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-cache' });
+    res.end(data);
+  });
+});
+server.listen(PORT, '0.0.0.0', () => {
+  console.log('JOKSTREAM PLAYER LAB listening on ' + PORT);
+  console.log('Tuliprox upstream configured: ' + UPSTREAM);
+  console.log('Tuliprox output credentials configured: ' + credentialsReady());
+});
