@@ -44,8 +44,10 @@ async function stream(req, res, id, ext) {
   const headers = {};
   if (req.headers.range) headers.range = req.headers.range;
   if (req.headers['user-agent']) headers['user-agent'] = req.headers['user-agent'];
+  const controller = new AbortController();
+  let bodyStream;
   try {
-    const upstream = await fetch(url, { headers, redirect: 'follow' });
+    const upstream = await fetch(url, { headers, redirect: 'follow', signal: controller.signal });
     const responseHeaders = {};
     for (const key of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'cache-control', 'etag', 'last-modified']) {
       const value = upstream.headers.get(key);
@@ -54,11 +56,28 @@ async function stream(req, res, id, ext) {
     responseHeaders['cache-control'] = 'no-store';
     res.writeHead(upstream.status, responseHeaders);
     if (!upstream.body) return res.end();
-    Readable.fromWeb(upstream.body).pipe(res);
-    req.on('close', () => { try { upstream.body.cancel(); } catch {} });
+
+    // A request's "close" event can fire as soon as its headers/body are consumed;
+    // it does not mean the streaming response has been closed by the viewer.
+    // Abort upstream only when the downstream response is actually abandoned.
+    bodyStream = Readable.fromWeb(upstream.body);
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        controller.abort();
+        bodyStream?.destroy();
+      }
+    });
+    bodyStream.on('error', error => {
+      if (!res.destroyed) {
+        if (!res.headersSent) send(res, 502, { error: 'Tuliprox stream body failed', detail: error.message });
+        else res.destroy(error);
+      }
+    });
+    bodyStream.pipe(res);
   } catch (error) {
+    if (error?.name === 'AbortError' && res.destroyed) return;
     if (!res.headersSent) send(res, 502, { error: 'Tuliprox stream proxy failed', detail: error.message });
-    else res.destroy(error);
+    else if (!res.destroyed) res.destroy(error);
   }
 }
 const mime = { '.js':'text/javascript; charset=utf-8', '.css':'text/css; charset=utf-8', '.html':'text/html; charset=utf-8', '.svg':'image/svg+xml', '.png':'image/png', '.ico':'image/x-icon', '.woff2':'font/woff2' };
