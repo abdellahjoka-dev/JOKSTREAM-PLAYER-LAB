@@ -118,12 +118,20 @@ export default function App() {
     }
   };
 
-  function scheduleRecovery(reason, delay = 2500) {
-    if (manualStop.current || recoveryTimer.current || !selectedRef.current || recoveryAttempts.current >= 2) return;
+  function scheduleRecovery(reason, delay) {
+    // Tuliprox on the free test instance can cold-start and rebuild its
+    // 76k-item catalogue for ~42 seconds. Spread retries across that window
+    // instead of exhausting them in the first few seconds.
+    const retryDelays = [2500, 5000, 8000, 12000, 16000, 20000];
+    if (manualStop.current || recoveryTimer.current || !selectedRef.current || recoveryAttempts.current >= retryDelays.length) return;
     const attempt = recoveryAttempts.current + 1;
     recoveryAttempts.current = attempt;
-    log('AUTO RECOVERY SCHEDULED · attempt ' + attempt + '/2 · ' + reason, 'warn');
-    setStatus('Connection recovery · attempt ' + attempt + '/2…');
+    const wait = retryDelays[attempt - 1];
+    const warming = /502|503|504|HttpStatusCodeInvalid|upstream|gateway/i.test(String(reason));
+    log('AUTO RECOVERY SCHEDULED · attempt ' + attempt + '/' + retryDelays.length + ' in ' + (wait / 1000) + 's · ' + reason, 'warn');
+    setStatus(warming
+      ? 'Tuliprox is waking / rebuilding its catalogue · retry ' + attempt + '/' + retryDelays.length + '…'
+      : 'Connection recovery · attempt ' + attempt + '/' + retryDelays.length + '…');
     recoveryTimer.current = setTimeout(() => {
       recoveryTimer.current = null;
       if (manualStop.current) return;
@@ -133,7 +141,7 @@ export default function App() {
         setSession(previous => ({ ...previous, recoveries: (previous.recoveries || 0) + 1 }));
         play(channel, retryMode, true);
       }
-    }, delay);
+    }, wait);
   }
 
   useEffect(() => {
