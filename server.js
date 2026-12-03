@@ -25,25 +25,36 @@ function xtreamUrl(action) {
 }
 const catalogCache = new Map();
 const catalogInflight = new Map();
+const catalogStats = {
+  get_live_categories: { hit: 0, miss: 0, coalesced: 0, stale: 0, upstreamFetches: 0 },
+  get_live_streams: { hit: 0, miss: 0, coalesced: 0, stale: 0, upstreamFetches: 0 }
+};
 async function catalog(res, action) {
   if (!credentialsReady()) return send(res, 503, { error: 'Tuliprox output credentials are not configured on this test service.' });
   const ttl = action === 'get_live_categories' ? 15 * 60 * 1000 : 5 * 60 * 1000;
   const cached = catalogCache.get(action);
   if (cached && Date.now() - cached.savedAt < ttl) {
+    catalogStats[action].hit += 1;
     res.setHeader('x-jokstream-catalog-cache', 'HIT');
     return send(res, 200, cached.data);
   }
   if (catalogInflight.has(action)) {
     try {
       const data = await catalogInflight.get(action);
+      catalogStats[action].coalesced += 1;
       res.setHeader('x-jokstream-catalog-cache', 'COALESCED');
       return send(res, 200, data);
     } catch (error) {
       return send(res, 502, { error: 'Tuliprox catalogue request failed', detail: error.message });
     }
   }
+  catalogStats[action].miss += 1;
+  catalogStats[action].upstreamFetches += 1;
   const request = (async () => {
-    const upstream = await fetch(xtreamUrl(action), { headers: { accept: 'application/json' } });
+    const upstream = await fetch(xtreamUrl(action), {
+      headers: { accept: 'application/json' },
+      signal: AbortSignal.timeout(25000)
+    });
     const text = await upstream.text();
     if (!upstream.ok) throw new Error('Upstream HTTP ' + upstream.status + ' · ' + text.slice(0, 250));
     let data;
@@ -59,6 +70,7 @@ async function catalog(res, action) {
     return send(res, 200, data);
   } catch (error) {
     if (cached) {
+      catalogStats[action].stale += 1;
       res.setHeader('x-jokstream-catalog-cache', 'STALE');
       return send(res, 200, cached.data);
     }
@@ -119,6 +131,19 @@ const server = http.createServer(async (req, res) => {
   }
   if (url.pathname === '/api/live/categories') return catalog(res, 'get_live_categories');
   if (url.pathname === '/api/live/streams') return catalog(res, 'get_live_streams');
+  if (url.pathname === '/api/diagnostics') {
+    const cache = {};
+    for (const [action, stats] of Object.entries(catalogStats)) {
+      const entry = catalogCache.get(action);
+      cache[action] = {
+        ...stats,
+        cached: Boolean(entry),
+        ageSeconds: entry ? Math.max(0, Math.round((Date.now() - entry.savedAt) / 1000)) : null,
+        inFlight: catalogInflight.has(action)
+      };
+    }
+    return send(res, 200, { service: 'JOKSTREAM PLAYER LAB', catalogueCache: cache, liveStreamBytesCached: false, p2pEnabled: false });
+  }
   const match = url.pathname.match(/^\/stream\/([0-9]+)\.([a-zA-Z0-9]{2,8})$/);
   if (match) return stream(req, res, match[1], match[2].toLowerCase());
 
