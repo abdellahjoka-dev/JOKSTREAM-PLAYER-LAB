@@ -4,73 +4,347 @@ import Hls from 'hls.js';
 import './Lab.css';
 
 const EDGE = 'https://jokstream-player-edge.abdonarjah.workers.dev';
+const MAX_VISIBLE = 700;
 
 async function api(path) {
-  const r = await fetch(EDGE + path, { cache: 'no-store' });
-  if (!r.ok) throw new Error('Cloudflare HTTP ' + r.status);
-  return r.json();
-}
-function extOf(c) {
-  const raw = String(c.container_extension || c.stream_type || 'ts').replace(/^\\./, '').toLowerCase();
-  return /^[a-z0-9]{2,8}$/.test(raw) ? raw : 'ts';
+  const response = await fetch(EDGE + path, { cache: 'no-store', headers: { Accept: 'application/json' } });
+  if (!response.ok) throw new Error('Cloudflare HTTP ' + response.status);
+  return response.json();
 }
 
+// Xtream stream_type describes the media category (usually "live"), not a file extension.
+// Only trust container_extension when it is a real extension; otherwise use TS.
+function extensionOf(channel, forced = '') {
+  if (forced) return forced;
+  const candidate = String(channel.container_extension || '').replace(/^\./, '').toLowerCase();
+  return /^[a-z0-9]{2,8}$/.test(candidate) ? candidate : 'ts';
+}
+
+const now = () => new Date().toLocaleTimeString();
+const emptyMetrics = () => ({
+  firstFrame: '—', buffer: '—', currentTime: '—', videoCodec: '—', audioCodec: '—',
+  resolution: '—', networkSpeed: '—', decodedFrames: '—', droppedFrames: '—',
+  readyState: '—', duration: 'LIVE', currentSrc: '—', protocol: '—'
+});
+
 export default function App() {
-  const video = useRef(null), engine = useRef(null), start = useRef(0);
-  const [channels,setChannels]=useState([]),[categories,setCategories]=useState([]);
-  const [selected,setSelected]=useState(null),[category,setCategory]=useState('all'),[search,setSearch]=useState('');
-  const [status,setStatus]=useState('جارٍ تحميل القنوات من Cloudflare…'),[loading,setLoading]=useState(true);
-  const [logs,setLogs]=useState([]),[metrics,setMetrics]=useState({first:'—',buffer:'—',codecs:'—'});
-  const log = s => setLogs(p=>[new Date().toLocaleTimeString()+' · '+s,...p].slice(0,35));
-  const stop = () => { try { engine.current?.destroy(); } catch {} engine.current=null; if(video.current){video.current.pause();video.current.removeAttribute('src');video.current.load();} };
-  useEffect(()=>{ load(); return ()=>{try{engine.current?.destroy()}catch{}}; },[]);
-  async function load(){
-    setLoading(true);setStatus('نتصل بوسيط Cloudflare ونحمّل القنوات…');
-    try{
-      const [cats,streams]=await Promise.all([api('/api/live/categories'),api('/api/live/streams')]);
-      if(!Array.isArray(streams)) throw new Error(streams?.error || 'لم تصل قائمة القنوات');
-      setCategories(Array.isArray(cats)?cats:[]);setChannels(streams);
-      setStatus('جاهز · '+streams.length.toLocaleString()+' قناة متاحة');log('Cloudflare catalog loaded: '+streams.length+' live channels');
-    }catch(e){setStatus('تعذر تحميل القنوات: '+e.message);log('CATALOG ERROR · '+e.message);}
-    finally{setLoading(false);}
+  const videoRef = useRef(null);
+  const engineRef = useRef(null);
+  const startedAt = useRef(0);
+  const generation = useRef(0);
+  const selectedRef = useRef(null);
+  const modeRef = useRef('idle');
+  const sourceRef = useRef('');
+  const [channels, setChannels] = useState([]);
+  const [categories, setCategories] = useState([]);
+  const [selected, setSelected] = useState(null);
+  const [category, setCategory] = useState('all');
+  const [search, setSearch] = useState('');
+  const [mode, setMode] = useState('idle');
+  const [status, setStatus] = useState('Connecting to Cloudflare Edge…');
+  const [loading, setLoading] = useState(true);
+  const [logs, setLogs] = useState([]);
+  const [metrics, setMetrics] = useState(emptyMetrics);
+  const [session, setSession] = useState({ plays: 0, errors: 0, stalls: 0, startedAt: '—' });
+  const [lastUpdated, setLastUpdated] = useState('—');
+  const [busy, setBusy] = useState(false);
+
+  const log = (message, level = 'info') => {
+    const entry = { time: now(), message, level };
+    setLogs(previous => [entry, ...previous].slice(0, 100));
+  };
+
+  const stop = () => {
+    generation.current += 1;
+    try { engineRef.current?.destroy(); } catch {}
+    engineRef.current = null;
+    const video = videoRef.current;
+    if (video) {
+      try { video.pause(); } catch {}
+      video.removeAttribute('src');
+      video.load();
+    }
+  };
+
+  useEffect(() => {
+    loadCatalog();
+    return () => { try { engineRef.current?.destroy(); } catch {} };
+  }, []);
+
+  async function loadCatalog() {
+    setLoading(true);
+    setStatus('Loading live catalogue from Cloudflare Edge…');
+    log('CATALOG REQUEST started');
+    try {
+      const [catData, streamData] = await Promise.all([
+        api('/api/live/categories'),
+        api('/api/live/streams')
+      ]);
+      if (!Array.isArray(streamData)) throw new Error(streamData?.error || 'Invalid live streams response');
+      setCategories(Array.isArray(catData) ? catData : []);
+      setChannels(streamData);
+      setLastUpdated(now());
+      setStatus('Catalogue ready · ' + streamData.length.toLocaleString() + ' live channels');
+      log('CATALOG LOADED · ' + streamData.length + ' live channels · ' + (Array.isArray(catData) ? catData.length : 0) + ' categories);
+    } catch (error) {
+      setStatus('Catalogue error · ' + (error?.message || error));
+      log('CATALOG ERROR · ' + (error?.message || error), 'error');
+    } finally {
+      setLoading(false);
+    }
   }
-  const visible=useMemo(()=>{const q=search.trim().toLowerCase();return channels.filter(c=>(category==='all'||String(c.category_id)===String(category))&&(!q||[c.name,c.stream_id,c.category_name].some(x=>String(x||'').toLowerCase().includes(q))));},[channels,category,search]);
-  async function play(c){
-    stop();setSelected(c);start.current=performance.now();setMetrics({first:'جاري القياس…',buffer:'—',codecs:'—'});
-    const ext=extOf(c),url=EDGE+'/stream/'+encodeURIComponent(String(c.stream_id))+'.'+ext;
-    setStatus('جارٍ تشغيل '+c.name+' عبر Cloudflare…');log('PLAY '+c.stream_id+' · '+ext);
-    const v=video.current;
-    try{
-      if(ext==='m3u8'){
-        if(Hls.isSupported()){const h=new Hls({enableWorker:true,lowLatencyMode:false,backBufferLength:30});engine.current=h;h.on(Hls.Events.ERROR,(_,d)=>{log('HLS '+d.type+' / '+d.details);if(d.fatal)setStatus('خطأ HLS: '+d.details);});h.loadSource(url);h.attachMedia(v);}
-        else if(v.canPlayType('application/vnd.apple.mpegurl'))v.src=url;
-        else throw new Error('HLS غير مدعوم على هذا المتصفح');
-      }else{
-        if(!mpegts.isSupported())throw new Error('MPEG-TS غير مدعوم على هذا المتصفح');
-        const p=mpegts.createPlayer({type:'mpegts',isLive:true,url},{enableWorker:true,enableStashBuffer:true,stashInitialSize:384*1024,lazyLoad:false,liveBufferLatencyChasing:true,liveBufferLatencyMaxLatency:15,liveBufferLatencyMinRemain:4,autoCleanupSourceBuffer:true,autoCleanupMaxBackwardDuration:45,autoCleanupMinBackwardDuration:15});
-        engine.current=p;p.on(mpegts.Events.ERROR,(t,d,i)=>{setStatus('خطأ بث: '+[t,d,i?.code].filter(Boolean).join(' / '));log('MPEGTS ERROR '+t+' / '+d);});
-        p.on(mpegts.Events.MEDIA_INFO,i=>setMetrics(m=>({...m,codecs:(i.videoCodec||'?')+' / '+(i.audioCodec||'?')})));
-        p.attachMediaElement(v);p.load();
+
+  const visible = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    return channels.filter(channel =>
+      (category === 'all' || String(channel.category_id) === String(category)) &&
+      (!term || [channel.name, channel.stream_id, channel.category_name].some(value => String(value || '').toLowerCase().includes(term)))
+    );
+  }, [channels, category, search]);
+
+  function updateVideoMetrics() {
+    const video = videoRef.current;
+    if (!video) return;
+    const ahead = video.buffered.length
+      ? Math.max(0, video.buffered.end(video.buffered.length - 1) - video.currentTime) : 0;
+    setMetrics(previous => ({
+      ...previous,
+      buffer: ahead.toFixed(1) + ' s',
+      currentTime: Number.isFinite(video.currentTime) ? video.currentTime.toFixed(1) + ' s' : '—',
+      resolution: video.videoWidth && video.videoHeight ? video.videoWidth + ' × ' + video.videoHeight : previous.resolution,
+      readyState: ['Nothing', 'Metadata', 'Current data', 'Future data', 'Enough data'][video.readyState] || String(video.readyState),
+      currentSrc: video.currentSrc ? new URL(video.currentSrc).pathname : '—'
+    }));
+  }
+
+  async function play(channel, requestedMode = 'mpegts') {
+    if (!channel) return;
+    stop();
+    const currentGeneration = generation.current;
+    selectedRef.current = channel;
+    modeRef.current = requestedMode;
+    setSelected(channel);
+    setMode(requestedMode);
+    setBusy(true);
+    startedAt.current = performance.now();
+    const ext = extensionOf(channel, requestedMode === 'hls' ? 'm3u8' : '');
+    const source = EDGE + '/stream/' + encodeURIComponent(String(channel.stream_id)) + '.' + ext;
+    sourceRef.current = source;
+    setMetrics({ ...emptyMetrics(), firstFrame: 'Waiting…', protocol: requestedMode.toUpperCase() });
+    setSession(previous => ({ ...previous, plays: previous.plays + 1, startedAt: now() }));
+    setStatus('Starting ' + requestedMode.toUpperCase() + ' · ' + (channel.name || channel.stream_id));
+    log('PLAY REQUEST · channel=' + channel.stream_id + ' · mode=' + requestedMode.toUpperCase() + ' · extension=' + ext);
+    const video = videoRef.current;
+
+    try {
+      if (requestedMode === 'hls') {
+        if (Hls.isSupported()) {
+          const hls = new Hls({
+            enableWorker: true, lowLatencyMode: false, backBufferLength: 30,
+            maxBufferLength: 30, maxMaxBufferLength: 60
+          });
+          engineRef.current = hls;
+          hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
+            log('HLS MANIFEST · levels=' + data.levels.length);
+            setMetrics(previous => ({ ...previous, protocol: 'HLS · ' + data.levels.length + ' level(s)' }));
+          });
+          hls.on(Hls.Events.LEVEL_SWITCHED, (_, data) => {
+            const level = hls.levels[data.level];
+            if (level) setMetrics(previous => ({ ...previous, networkSpeed: level.bitrate ? Math.round(level.bitrate / 1000) + ' kbps target' : previous.networkSpeed }));
+          });
+          hls.on(Hls.Events.ERROR, (_, data) => {
+            log('HLS ERROR · ' + data.type + ' / ' + data.details + (data.response?.code ? ' · HTTP ' + data.response.code : ''), data.fatal ? 'error' : 'warn');
+            if (data.fatal) {
+              setSession(previous => ({ ...previous, errors: previous.errors + 1 }));
+              setStatus('HLS error · ' + data.details + (data.response?.code ? ' · HTTP ' + data.response.code : ''));
+            }
+          });
+          hls.loadSource(source);
+          hls.attachMedia(video);
+        } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+          video.src = source;
+        } else {
+          throw new Error('HLS is not supported by this browser');
+        }
+      } else {
+        if (!mpegts.isSupported()) throw new Error('MSE / MPEG-TS playback is not supported by this browser');
+        const player = mpegts.createPlayer(
+          { type: 'mpegts', isLive: true, url: source },
+          {
+            enableWorker: true, enableStashBuffer: true, stashInitialSize: 384 * 1024,
+            lazyLoad: false, liveBufferLatencyChasing: true, liveBufferLatencyMaxLatency: 12,
+            liveBufferLatencyMinRemain: 3, autoCleanupSourceBuffer: true,
+            autoCleanupMaxBackwardDuration: 45, autoCleanupMinBackwardDuration: 15
+          }
+        );
+        engineRef.current = player;
+        player.on(mpegts.Events.ERROR, (type, detail, info) => {
+          const message = [type, detail, info?.code, info?.msg].filter(Boolean).join(' / ');
+          log('MPEGTS ERROR · ' + message, 'error');
+          setSession(previous => ({ ...previous, errors: previous.errors + 1 }));
+          setStatus('MPEG-TS error · ' + message);
+        });
+        player.on(mpegts.Events.MEDIA_INFO, info => {
+          const videoCodec = info.videoCodec || 'Unknown';
+          const audioCodec = info.audioCodec || 'Unknown';
+          setMetrics(previous => ({ ...previous, videoCodec, audioCodec,
+            resolution: info.width && info.height ? info.width + ' × ' + info.height : previous.resolution }));
+          log('MEDIA INFO · video=' + videoCodec + ' · audio=' + audioCodec);
+        });
+        player.on(mpegts.Events.STATISTICS_INFO, info => {
+          setMetrics(previous => ({
+            ...previous,
+            networkSpeed: Number.isFinite(info.speed) ? info.speed.toFixed(0) + ' KB/s' : previous.networkSpeed,
+            decodedFrames: Number.isFinite(info.decodedFrames) ? String(info.decodedFrames) : previous.decodedFrames,
+            droppedFrames: Number.isFinite(info.droppedFrames) ? String(info.droppedFrames) : previous.droppedFrames
+          }));
+        });
+        player.attachMediaElement(video);
+        player.load();
       }
-      v.playsInline=true;await v.play().catch(()=>setStatus('المصدر متصل. اضغط تشغيل داخل الفيديو.'));
-    }catch(e){setStatus('تعذر التشغيل: '+e.message);log('PLAYER ERROR '+e.message);}
+      video.playsInline = true;
+      await video.play();
+      if (currentGeneration !== generation.current) return;
+      setStatus('Playback started · waiting for media data…');
+    } catch (error) {
+      if (currentGeneration !== generation.current || error?.name === 'AbortError') return;
+      setStatus('Playback failed · ' + (error?.message || error));
+      log('START ERROR · ' + (error?.message || error), 'error');
+      setSession(previous => ({ ...previous, errors: previous.errors + 1 }));
+    } finally {
+      if (currentGeneration === generation.current) setBusy(false);
+    }
   }
-  const onPlaying=()=>{const t=((performance.now()-start.current)/1000).toFixed(2);setMetrics(m=>({...m,first:t+' s'}));setStatus('البث يعمل · '+selected?.name);log('PLAYING · '+t+' s');};
-  const onTime=()=>{const v=video.current;if(!v)return;const b=v.buffered.length?Math.max(0,v.buffered.end(v.buffered.length-1)-v.currentTime):0;setMetrics(m=>({...m,buffer:b.toFixed(1)+' s'}));};
+
+  function onPlaying() {
+    const elapsed = ((performance.now() - startedAt.current) / 1000).toFixed(2);
+    setMetrics(previous => ({ ...previous, firstFrame: elapsed + ' s' }));
+    setStatus('PLAYING · ' + (selectedRef.current?.name || 'Live channel'));
+    log('PLAYING · first frame/event in ' + elapsed + ' s');
+    updateVideoMetrics();
+  }
+  function onWaiting() {
+    setStatus('Buffering · waiting for stream data…');
+    log('BUFFERING / WAITING', 'warn');
+  }
+  function onStalled() {
+    setStatus('Network stalled · no new media data received');
+    log('NETWORK STALLED', 'warn');
+    setSession(previous => ({ ...previous, stalls: previous.stalls + 1 }));
+  }
+  function onError() {
+    const video = videoRef.current;
+    if (!video || !video.error) return;
+    const message = 'HTMLMediaError code=' + video.error.code + ' · ' + (video.error.message || 'No browser detail');
+    setStatus(message);
+    log(message, 'error');
+  }
+
+  function copyReport() {
+    const video = videoRef.current;
+    const report = [
+      'JOKSTREAM PLAYER LAB · DIAGNOSTIC REPORT',
+      'Generated: ' + new Date().toISOString(),
+      'Catalogue: ' + channels.length + ' channels · ' + categories.length + ' categories',
+      'Last catalogue update: ' + lastUpdated,
+      'Selected channel: ' + (selected?.name || 'None') + ' · ID ' + (selected?.stream_id || '—'),
+      'Playback mode: ' + mode,
+      'Stream URL: ' + (sourceRef.current || '—'),
+      'Status: ' + status,
+      'Session: plays=' + session.plays + ', errors=' + session.errors + ', stalls=' + session.stalls + ', started=' + session.startedAt,
+      'Metrics: ' + JSON.stringify(metrics),
+      'Browser: ' + navigator.userAgent,
+      'MSE: ' + (typeof MediaSource !== 'undefined'),
+      'MPEG-TS supported: ' + mpegts.isSupported(),
+      'HLS.js supported: ' + Hls.isSupported(),
+      'AAC playback capability: ' + (video?.canPlayType('audio/aac') || 'unknown'),
+      'Video element: readyState=' + (video?.readyState ?? '—') + ', networkState=' + (video?.networkState ?? '—'),
+      '',
+      'EVENT LOG (newest first)',
+      ...logs.map(item => '[' + item.time + '] [' + item.level.toUpperCase() + '] ' + item.message)
+    ].join('\n');
+    navigator.clipboard?.writeText(report).then(
+      () => { setStatus('Diagnostic report copied to clipboard'); log('REPORT COPIED'); },
+      error => { setStatus('Clipboard unavailable · ' + (error?.message || error)); log('REPORT COPY FAILED', 'error'); }
+    );
+  }
+
+  const chosenExtension = selected ? extensionOf(selected) : '—';
+
   return <main className="lab-root">
-    <header className="lab-top"><div><div className="lab-kicker">JOKSTREAM / LIVE TV</div><h1>JOK<span>STREAM</span></h1><p>قنواتك جاهزة للمشاهدة · اتصال مباشر عبر Cloudflare</p></div><span className="lab-pill">{loading?'CONNECTING':'LIVE PLAYER'}</span></header>
-    <section className="lab-card"><div className="lab-section-title"><div><small>NOW PLAYING</small><h2>{selected?.name||'اختر قناة للمشاهدة'}</h2></div><b>{selected?extOf(selected).toUpperCase():'LIVE'}</b></div>
-      <video ref={video} className="lab-video" controls playsInline preload="none" onPlaying={onPlaying} onWaiting={()=>setStatus('جارٍ تحميل البث…')} onStalled={()=>setStatus('توقف وصول البيانات مؤقتًا…')} onTimeUpdate={onTime}/>
+    <header className="lab-top">
+      <div>
+        <div className="lab-kicker">INDEPENDENT STREAMING TEST ENVIRONMENT</div>
+        <h1>JOKSTREAM <span>PLAYER LAB</span></h1>
+        <p>Live playback diagnostics · transport comparison · codec and buffer analysis</p>
+      </div>
+      <span className="lab-pill">{loading ? 'CONNECTING' : 'EDGE CONNECTED'}</span>
+    </header>
+
+    <section className="lab-card player-card">
+      <div className="lab-section-title">
+        <div><small>01 / LIVE PLAYBACK</small><h2>{selected?.name || 'Select a channel to begin testing'}</h2></div>
+        <b>{mode === 'idle' ? 'READY' : mode.toUpperCase()}</b>
+      </div>
+      <video ref={videoRef} className="lab-video" controls playsInline preload="none"
+        onPlaying={onPlaying} onWaiting={onWaiting} onStalled={onStalled}
+        onTimeUpdate={updateVideoMetrics} onLoadedMetadata={updateVideoMetrics} onError={onError} />
       <div className="lab-status">{status}</div>
-      <div className="lab-actions"><button disabled={!selected} onClick={()=>selected&&play(selected)}>▶ إعادة التشغيل</button><button className="stop-button" onClick={()=>{stop();setStatus('تم إيقاف التشغيل');}}>إيقاف</button><button className="stop-button" onClick={load}>تحديث القنوات</button></div>
+      <div className="selected-channel"><b>{selected?.name || 'No channel selected'}</b><span>{selected ? 'ID ' + selected.stream_id + ' · ' + chosenExtension.toUpperCase() : 'Choose a channel from the catalogue'}</span></div>
+      <div className="lab-actions">
+        <button disabled={!selected || busy} onClick={() => play(selected, 'mpegts')}>▶ Test MPEG-TS</button>
+        <button className="hls-button" disabled={!selected || busy} onClick={() => play(selected, 'hls')}>Test HLS</button>
+        <button className="aac-button" disabled={!selected || busy} onClick={() => play(selected, 'aac-check')}>♫ AAC Audio Check</button>
+        <button className="stop-button" onClick={() => { stop(); setMode('idle'); modeRef.current = 'idle'; setStatus('Playback stopped'); log('PLAYBACK STOPPED'); }}>Stop</button>
+        <button className="report-button" onClick={copyReport}>Copy All Report</button>
+      </div>
+      <p className="lab-hint">MPEG-TS uses the channel's declared container extension, falling back to .ts. HLS explicitly requests .m3u8. AAC Audio Check inspects the audio track reported by the source; it does not transcode or modify the provider stream.</p>
     </section>
-    <section className="lab-grid"><div className="lab-card"><div className="lab-section-title"><div><small>CHANNEL GUIDE</small><h2>القنوات</h2></div><b>{visible.length.toLocaleString()}</b></div>
-      <div className="gateway-filters"><select value={category} onChange={e=>setCategory(e.target.value)}><option value="all">كل التصنيفات</option>{categories.map(c=><option key={c.category_id} value={String(c.category_id)}>{c.category_name}</option>)}</select><input className="lab-search" value={search} onChange={e=>setSearch(e.target.value)} placeholder="ابحث عن قناة…"/></div>
-      <div className="lab-list">{visible.slice(0,700).map(c=><button key={c.stream_id} className={'lab-channel '+(selected?.stream_id===c.stream_id?'chosen':'')} onClick={()=>play(c)}><span><b>{c.name}</b><small>{c.category_name||'Live'}</small></span><i>{selected?.stream_id===c.stream_id?'●':'▶'}</i></button>)}</div>
-      {visible.length>700&&<p className="lab-hint">تظهر أول 700 نتيجة. استخدم البحث للوصول إلى بقية القنوات.</p>}
-    </div><aside className="lab-card"><div className="lab-section-title"><div><small>PLAYER DIAGNOSTICS</small><h2>حالة البث</h2></div></div>
-      <div className="lab-metric"><span>أول صورة</span><b>{metrics.first}</b></div><div className="lab-metric"><span>الصوت / الفيديو</span><b>{metrics.codecs}</b></div><div className="lab-metric"><span>Buffer</span><b>{metrics.buffer}</b></div><div className="lab-metric"><span>MPEG-TS</span><b>{mpegts.isSupported()?'مدعوم':'غير مدعوم'}</b></div><div className="lab-metric"><span>HLS</span><b>{Hls.isSupported()?'مدعوم':'native / unavailable'}</b></div>
-      <div className="lab-log"><b>سجل الاختبار</b>{logs.length?logs.map((x,i)=><div key={i}>{x}</div>):<p>لا توجد أحداث بعد.</p>}</div>
-    </aside></section><footer className="lab-footer">JOKSTREAM PLAYER · EDGE-PROXIED STREAM · NO PROVIDER CREDENTIALS IN BROWSER</footer>
+
+    <section className="lab-grid">
+      <div className="lab-card">
+        <div className="lab-section-title"><div><small>02 / LIVE CATALOGUE</small><h2>Channels</h2></div><b>{visible.length.toLocaleString()} / {channels.length.toLocaleString()}</b></div>
+        <div className="gateway-filters">
+          <select value={category} onChange={event => setCategory(event.target.value)}>
+            <option value="all">All categories</option>
+            {categories.map((item, index) => <option key={item.category_id ?? index} value={String(item.category_id)}>{item.category_name}</option>)}
+          </select>
+          <input className="lab-search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search channels, IDs or categories…" />
+        </div>
+        <div className="lab-list">
+          {visible.slice(0, MAX_VISIBLE).map(channel => (
+            <button key={channel.stream_id} className={'lab-channel ' + (selected?.stream_id === channel.stream_id ? 'chosen' : '')}
+              onClick={() => { setSelected(channel); selectedRef.current = channel; setStatus('Selected · ' + channel.name + ' · choose a test mode'); log('CHANNEL SELECTED · ' + channel.stream_id); }}>
+              <span><b>{channel.name}</b><small>{channel.category_name || 'Live'} · ID {channel.stream_id}</small></span>
+              <i>{selected?.stream_id === channel.stream_id ? '●' : '▶'}</i>
+            </button>
+          ))}
+        </div>
+        {visible.length > MAX_VISIBLE && <p className="lab-hint">Showing the first {MAX_VISIBLE} matches. Use search and category filters to locate other channels.</p>}
+      </div>
+
+      <aside className="lab-card">
+        <div className="lab-section-title"><div><small>03 / LIVE DIAGNOSTICS</small><h2>Playback telemetry</h2></div></div>
+        <div className="lab-metric"><span>Time to first frame</span><b>{metrics.firstFrame}</b></div>
+        <div className="lab-metric"><span>Video codec</span><b>{metrics.videoCodec}</b></div>
+        <div className="lab-metric"><span>Audio codec</span><b>{metrics.audioCodec}</b></div>
+        <div className="lab-metric"><span>Resolution</span><b>{metrics.resolution}</b></div>
+        <div className="lab-metric"><span>Buffer ahead</span><b>{metrics.buffer}</b></div>
+        <div className="lab-metric"><span>Playback position</span><b>{metrics.currentTime}</b></div>
+        <div className="lab-metric"><span>Network speed</span><b>{metrics.networkSpeed}</b></div>
+        <div className="lab-metric"><span>Decoded / dropped frames</span><b>{metrics.decodedFrames} / {metrics.droppedFrames}</b></div>
+        <div className="lab-metric"><span>Media ready state</span><b>{metrics.readyState}</b></div>
+        <div className="lab-metric"><span>Protocol</span><b>{metrics.protocol}</b></div>
+        <div className="lab-metric"><span>MSE support</span><b>{typeof MediaSource !== 'undefined' ? 'Available' : 'Unavailable'}</b></div>
+        <div className="lab-metric"><span>MPEG-TS support</span><b>{mpegts.isSupported() ? 'Available' : 'Unavailable'}</b></div>
+        <div className="lab-metric"><span>HLS.js support</span><b>{Hls.isSupported() ? 'Available' : 'Native / unavailable'}</b></div>
+        <div className="lab-metric"><span>Session plays / errors / stalls</span><b>{session.plays} / {session.errors} / {session.stalls}</b></div>
+        <div className="lab-log">
+          <div className="log-heading"><b>Event & Error Log</b><span>{logs.length} events</span></div>
+          {logs.length ? logs.map((item, index) => <div className={'log-entry ' + item.level} key={index}><time>{item.time}</time><span>{item.message}</span></div>) : <p>No events recorded yet.</p>}
+        </div>
+      </aside>
+    </section>
+    <footer className="lab-footer">JOKSTREAM PLAYER LAB · CLOUDFLARE EDGE GATEWAY · ISOLATED TEST ENVIRONMENT</footer>
   </main>;
 }
