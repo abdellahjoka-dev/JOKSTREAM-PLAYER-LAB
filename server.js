@@ -8,8 +8,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 10000);
 const DIST = path.join(__dirname, 'dist');
 const UPSTREAM = (process.env.TULIPROX_BASE_URL || 'https://jokstream-tuliprox-engine-v6b1.onrender.com').replace(/\/+$/, '');
-const USER = process.env.JOKSTREAM_OUTPUT_USERNAME || '';
-const PASS = process.env.JOKSTREAM_OUTPUT_PASSWORD || '';
+const USER = process.env.JOKSTREAM_LAB_USERNAME || '';
+const PASS = process.env.JOKSTREAM_LAB_PASSWORD || '';
 
 function send(res, status, body, type = 'application/json; charset=utf-8') {
   res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store' });
