@@ -128,8 +128,11 @@ export default function App() {
     setBusy(true);
     startedAt.current = performance.now();
     const ext = extensionOf(channel, requestedMode === 'hls' ? 'm3u8' : '');
-    const source = '/stream/' + encodeURIComponent(String(channel.stream_id)) + '.' + ext;
-    sourceRef.current = source;
+    const sourcePath = '/stream/' + encodeURIComponent(String(channel.stream_id)) + '.' + ext;
+    // mpegts.js may fetch from its dedicated Web Worker, where a root-relative
+    // URL has no base. Resolve it in the page before passing it to either engine.
+    const source = new URL(sourcePath, window.location.origin).href;
+    sourceRef.current = sourcePath;
     setMetrics({ ...emptyMetrics(), firstFrame: 'Waiting…', protocol: requestedMode.toUpperCase() });
     setSession(previous => ({ ...previous, plays: previous.plays + 1, startedAt: now() }));
     setStatus('Starting ' + requestedMode.toUpperCase() + ' · ' + (channel.name || channel.stream_id));
