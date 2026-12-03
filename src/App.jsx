@@ -3,12 +3,12 @@ import mpegts from 'mpegts.js';
 import Hls from 'hls.js';
 import './Lab.css';
 
-const EDGE = 'https://jokstream-player-edge.abdonarjah.workers.dev';
+const EDGE = ''; // Same-origin proxy; gateway credentials stay server-side.
 const MAX_VISIBLE = 700;
 
 async function api(path) {
   const response = await fetch(EDGE + path, { cache: 'no-store', headers: { Accept: 'application/json' } });
-  if (!response.ok) throw new Error('Cloudflare HTTP ' + response.status);
+  if (!response.ok) throw new Error('Gateway HTTP ' + response.status);
   return response.json();
 }
 
@@ -41,7 +41,7 @@ export default function App() {
   const [category, setCategory] = useState('all');
   const [search, setSearch] = useState('');
   const [mode, setMode] = useState('idle');
-  const [status, setStatus] = useState('Connecting to Cloudflare Edge…');
+  const [status, setStatus] = useState('Connecting to Provider Gateway…');
   const [loading, setLoading] = useState(true);
   const [logs, setLogs] = useState([]);
   const [metrics, setMetrics] = useState(emptyMetrics);
@@ -73,7 +73,7 @@ export default function App() {
 
   async function loadCatalog() {
     setLoading(true);
-    setStatus('Loading live catalogue from Cloudflare Edge…');
+    setStatus('Loading live catalogue from Provider Gateway…');
     log('CATALOG REQUEST started');
     try {
       const [catData, streamData] = await Promise.all([
@@ -128,7 +128,7 @@ export default function App() {
     setBusy(true);
     startedAt.current = performance.now();
     const ext = extensionOf(channel, requestedMode === 'hls' ? 'm3u8' : '');
-    const source = EDGE + '/stream/' + encodeURIComponent(String(channel.stream_id)) + '.' + ext;
+    const source = '/stream/' + encodeURIComponent(String(channel.stream_id)) + '.' + ext;
     sourceRef.current = source;
     setMetrics({ ...emptyMetrics(), firstFrame: 'Waiting…', protocol: requestedMode.toUpperCase() });
     setSession(previous => ({ ...previous, plays: previous.plays + 1, startedAt: now() }));
@@ -281,7 +281,7 @@ export default function App() {
         <h1>JOKSTREAM <span>PLAYER LAB</span></h1>
         <p>Live playback diagnostics · transport comparison · codec and buffer analysis</p>
       </div>
-      <span className="lab-pill">{loading ? 'CONNECTING' : 'EDGE CONNECTED'}</span>
+      <span className="lab-pill">{loading ? 'CONNECTING' : 'GATEWAY CONNECTED'}</span>
     </header>
 
     <section className="lab-card player-card">
@@ -349,6 +349,6 @@ export default function App() {
         </div>
       </aside>
     </section>
-    <footer className="lab-footer">JOKSTREAM PLAYER LAB · CLOUDFLARE EDGE GATEWAY · ISOLATED TEST ENVIRONMENT</footer>
+    <footer className="lab-footer">JOKSTREAM PLAYER LAB · AUTHENTICATED PROVIDER GATEWAY · ISOLATED TEST ENVIRONMENT</footer>
   </main>;
 }
