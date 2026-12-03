@@ -17,8 +17,8 @@ export default defineConfig({
     proxy: {
       '/api/live/categories': proxy(() => '/lab/api/live/categories'),
       '/api/live/streams': proxy(() => '/lab/api/live/streams'),
-      '/stream-segment': proxy(path => path.replace(/^\\/stream-segment/, '/lab/segment')),
-      '/stream/': proxy(path => path.replace(/^\\/stream\\//, '/lab/stream/')),
+      '/stream-segment': proxy(path => '/lab/segment' + path.slice('/stream-segment'.length)),
+      '/stream/': proxy(path => '/lab/stream/' + path.slice('/stream/'.length)),
     },
   },
 });
