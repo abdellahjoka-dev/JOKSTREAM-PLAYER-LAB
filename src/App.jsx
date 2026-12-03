@@ -23,7 +23,7 @@ function extensionOf(channel, forced = '') {
 const now = () => new Date().toLocaleTimeString();
 const emptyMetrics = () => ({
   firstFrame: '—', buffer: '—', currentTime: '—', videoCodec: '—', audioCodec: '—',
-  resolution: '—', networkSpeed: '—', decodedFrames: '—', droppedFrames: '—',
+  resolution: '—', networkSpeed: '—', decodedFrames: '—', droppedFrames: '—', aacCheck: 'Not tested',
   readyState: '—', duration: 'LIVE', currentSrc: '—', protocol: '—'
 });
 
@@ -188,8 +188,10 @@ export default function App() {
           const videoCodec = info.videoCodec || 'Unknown';
           const audioCodec = info.audioCodec || 'Unknown';
           setMetrics(previous => ({ ...previous, videoCodec, audioCodec,
+            aacCheck: modeRef.current === 'aac-check' ? (/aac/i.test(audioCodec) ? 'AAC track detected · decode pending' : 'AAC track not detected · ' + audioCodec) : previous.aacCheck,
             resolution: info.width && info.height ? info.width + ' × ' + info.height : previous.resolution }));
           log('MEDIA INFO · video=' + videoCodec + ' · audio=' + audioCodec);
+          if (modeRef.current === 'aac-check') log(/aac/i.test(audioCodec) ? 'AAC CHECK · AAC audio track detected' : 'AAC CHECK · source audio is ' + audioCodec, /aac/i.test(audioCodec) ? 'info' : 'warn');
         });
         player.on(mpegts.Events.STATISTICS_INFO, info => {
           setMetrics(previous => ({
@@ -221,6 +223,7 @@ export default function App() {
     setMetrics(previous => ({ ...previous, firstFrame: elapsed + ' s' }));
     setStatus('PLAYING · ' + (selectedRef.current?.name || 'Live channel'));
     log('PLAYING · first frame/event in ' + elapsed + ' s');
+    if (modeRef.current === 'aac-check') log('AAC CHECK · media element entered PLAYING; browser accepted the current audio/video stream');
     updateVideoMetrics();
   }
   function onWaiting() {
@@ -328,6 +331,7 @@ export default function App() {
         <div className="lab-metric"><span>Time to first frame</span><b>{metrics.firstFrame}</b></div>
         <div className="lab-metric"><span>Video codec</span><b>{metrics.videoCodec}</b></div>
         <div className="lab-metric"><span>Audio codec</span><b>{metrics.audioCodec}</b></div>
+        <div className="lab-metric"><span>AAC audio check</span><b>{metrics.aacCheck}</b></div>
         <div className="lab-metric"><span>Resolution</span><b>{metrics.resolution}</b></div>
         <div className="lab-metric"><span>Buffer ahead</span><b>{metrics.buffer}</b></div>
         <div className="lab-metric"><span>Playback position</span><b>{metrics.currentTime}</b></div>
