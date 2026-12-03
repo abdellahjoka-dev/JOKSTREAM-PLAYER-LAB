@@ -62,6 +62,8 @@ function extensionOf(channel, forced = '') {
 }
 
 const now = () => new Date().toLocaleTimeString();
+// ISO-BMFF codec mp4a.40.2 is AAC-LC even when the source does not spell out "AAC".
+const isAacCodec = codec => /aac|mp4a\.40\.[2-5]/i.test(String(codec || ''));
 const emptyMetrics = () => ({
   firstFrame: '—', buffer: '—', currentTime: '—', videoCodec: '—', audioCodec: '—',
   resolution: '—', networkSpeed: '—', decodedFrames: '—', droppedFrames: '—', aacCheck: 'Not tested',
@@ -181,7 +183,7 @@ export default function App() {
         for (const item of streamData) {
           const id = item.category_id;
           const name = item.category_name;
-          if (id != null && name) derived.set(String(id), { category_id: id, category_name: name });
+          if (id != null) derived.set(String(id), { category_id: id, category_name: name || ('Category ' + id) });
         }
         nextCategories = [...derived.values()].sort((a, b) => String(a.category_name).localeCompare(String(b.category_name)));
         if (nextCategories.length) log('CATEGORIES DERIVED FROM STREAM CATALOGUE · ' + nextCategories.length, 'warn');
@@ -309,10 +311,10 @@ export default function App() {
           const videoCodec = info.videoCodec || 'Unknown';
           const audioCodec = info.audioCodec || 'Unknown';
           setMetrics(previous => ({ ...previous, videoCodec, audioCodec,
-            aacCheck: modeRef.current === 'aac-check' ? (/aac/i.test(audioCodec) ? 'AAC track detected · decode pending' : 'AAC track not detected · ' + audioCodec) : previous.aacCheck,
+            aacCheck: modeRef.current === 'aac-check' ? (isAacCodec(audioCodec) ? 'AAC track detected · decode pending' : 'AAC track not detected · ' + audioCodec) : previous.aacCheck,
             resolution: info.width && info.height ? info.width + ' × ' + info.height : previous.resolution }));
           log('MEDIA INFO · video=' + videoCodec + ' · audio=' + audioCodec);
-          if (modeRef.current === 'aac-check') log(/aac/i.test(audioCodec) ? 'AAC CHECK · AAC audio track detected' : 'AAC CHECK · source audio is ' + audioCodec, /aac/i.test(audioCodec) ? 'info' : 'warn');
+          if (modeRef.current === 'aac-check') log(isAacCodec(audioCodec) ? 'AAC CHECK · AAC audio track detected' : 'AAC CHECK · source audio is ' + audioCodec, isAacCodec(audioCodec) ? 'info' : 'warn');
         });
         player.on(mpegts.Events.STATISTICS_INFO, info => {
           setMetrics(previous => ({
