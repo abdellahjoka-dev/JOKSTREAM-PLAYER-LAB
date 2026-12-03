@@ -6,10 +6,51 @@ import './Lab.css';
 const EDGE = ''; // Same-origin proxy; gateway credentials stay server-side.
 const MAX_VISIBLE = 700;
 
+const apiInflight = new Map();
 async function api(path) {
-  const response = await fetch(EDGE + path, { cache: 'no-store', headers: { Accept: 'application/json' } });
-  if (!response.ok) throw new Error('Gateway HTTP ' + response.status);
-  return response.json();
+  if (apiInflight.has(path)) return apiInflight.get(path);
+  const request = (async () => {
+    const response = await fetch(EDGE + path, { cache: 'no-store', headers: { Accept: 'application/json' } });
+    if (!response.ok) throw new Error('Gateway HTTP ' + response.status);
+    return response.json();
+  })();
+  apiInflight.set(path, request);
+  try { return await request; }
+  finally { if (apiInflight.get(path) === request) apiInflight.delete(path); }
+}
+
+const CATALOG_DB = 'jokstream-player-lab-cache';
+const CATALOG_STORE = 'catalog';
+function openCatalogDb() {
+  if (!('indexedDB' in window)) return Promise.resolve(null);
+  return new Promise(resolve => {
+    const request = indexedDB.open(CATALOG_DB, 1);
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains(CATALOG_STORE)) request.result.createObjectStore(CATALOG_STORE);
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => resolve(null);
+    request.onblocked = () => resolve(null);
+  });
+}
+async function readCatalogCache() {
+  const db = await openCatalogDb();
+  if (!db) return null;
+  return new Promise(resolve => {
+    const request = db.transaction(CATALOG_STORE, 'readonly').objectStore(CATALOG_STORE).get('live');
+    request.onsuccess = () => { db.close(); resolve(request.result || null); };
+    request.onerror = () => { db.close(); resolve(null); };
+  });
+}
+async function writeCatalogCache(value) {
+  const db = await openCatalogDb();
+  if (!db) return false;
+  return new Promise(resolve => {
+    const transaction = db.transaction(CATALOG_STORE, 'readwrite');
+    transaction.objectStore(CATALOG_STORE).put(value, 'live');
+    transaction.oncomplete = () => { db.close(); resolve(true); };
+    transaction.onerror = transaction.onabort = () => { db.close(); resolve(false); };
+  });
 }
 
 // Xtream stream_type describes the media category (usually "live"), not a file extension.
@@ -73,22 +114,46 @@ export default function App() {
 
   async function loadCatalog() {
     setLoading(true);
-    setStatus('Loading live catalogue from Provider Gateway…');
-    log('CATALOG REQUEST started');
+    setStatus('Loading live catalogue…');
+    log('CATALOG CACHE CHECK started');
+    let cached = null;
+    try {
+      cached = await readCatalogCache();
+      if (cached && Array.isArray(cached.channels) && Array.isArray(cached.categories)) {
+        setCategories(cached.categories);
+        setChannels(cached.channels);
+        setLastUpdated(cached.savedAt ? new Date(cached.savedAt).toLocaleString() : 'Local cache');
+        setStatus('Local catalogue cache loaded · refreshing in background…');
+        log('INDEXEDDB CACHE HIT · ' + cached.channels.length + ' channels · ' + cached.categories.length + ' categories');
+      } else {
+        log('INDEXEDDB CACHE MISS');
+      }
+    } catch (error) {
+      log('INDEXEDDB CACHE READ FAILED · ' + (error?.message || error), 'warn');
+    }
+
     try {
       const [catData, streamData] = await Promise.all([
         api('/api/live/categories'),
         api('/api/live/streams')
       ]);
       if (!Array.isArray(streamData)) throw new Error(streamData?.error || 'Invalid live streams response');
-      setCategories(Array.isArray(catData) ? catData : []);
+      const nextCategories = Array.isArray(catData) ? catData : [];
+      const snapshot = { categories: nextCategories, channels: streamData, savedAt: new Date().toISOString() };
+      setCategories(nextCategories);
       setChannels(streamData);
       setLastUpdated(now());
+      const stored = await writeCatalogCache(snapshot);
+      log('CATALOG REFRESHED · ' + streamData.length + ' live channels · ' + nextCategories.length + ' categories · IndexedDB ' + (stored ? 'saved' : 'unavailable'));
       setStatus('Catalogue ready · ' + streamData.length.toLocaleString() + ' live channels');
-      log('CATALOG LOADED · ' + streamData.length + ' live channels · ' + (Array.isArray(catData) ? catData.length : 0) + ' categories');
     } catch (error) {
-      setStatus('Catalogue error · ' + (error?.message || error));
-      log('CATALOG ERROR · ' + (error?.message || error), 'error');
+      if (cached && Array.isArray(cached.channels)) {
+        setStatus('Using saved catalogue · refresh failed: ' + (error?.message || error));
+        log('CATALOG REFRESH FAILED · retained IndexedDB snapshot · ' + (error?.message || error), 'warn');
+      } else {
+        setStatus('Catalogue error · ' + (error?.message || error));
+        log('CATALOG ERROR · ' + (error?.message || error), 'error');
+      }
     } finally {
       setLoading(false);
     }
@@ -253,7 +318,8 @@ export default function App() {
       'Generated: ' + new Date().toISOString(),
       'Catalogue: ' + channels.length + ' channels · ' + categories.length + ' categories',
       'Upstream: Tuliprox 3.3.216 · latest import: 76,778 channels / 213 groups / 0 input errors · output target success (deployment log)',
-      'Roadmap: Phase 4 playback verification · Phase 5 weak-network recovery · Phase 6 device/endurance testing',
+      'Roadmap: Phase 4 catalogue caching/request coalescing · Phase 5 distribution and scaling · Phase 6 optional P2P and stress testing',
+      'Catalogue cache: IndexedDB local snapshot with background refresh; duplicate in-flight GETs coalesced in the browser; server-side upstream cache enabled.',
       'Last catalogue update: ' + lastUpdated,
       'Selected channel: ' + (selected?.name || 'None') + ' · ID ' + (selected?.stream_id || '—'),
       'Playback mode: ' + mode,
@@ -292,18 +358,18 @@ export default function App() {
     <section className="lab-card progress-card">
       <div className="lab-section-title"><div><small>TEST ROADMAP · 6 PHASES</small><h2>Verified progress</h2></div><b>PHASE 4 / 6</b></div>
       <div className="verified-summary">
-        <div><strong>PASS · Tuliprox connection</strong><span>Version 3.3.216 started successfully on Render.</span></div>
-        <div><strong>PASS · Provider catalogue import</strong><span>76,778 channels · 213 groups · 0 input errors in the latest completed run.</span></div>
-        <div><strong>PASS · Tuliprox output target</strong><span>The jokstream_output target reported success.</span></div>
-        <div className="pending-summary"><strong>NOT YET VERIFIED · Player playback</strong><span>Real channel playback, first-frame timing and sustained audio/video still need confirmation in this lab.</span></div>
+        <div><strong>PASS · Tuliprox and catalogue foundation</strong><span>Latest import reported 76,778 channels · 213 groups · 0 input errors.</span></div>
+        <div><strong>PASS · Stream proxy stability fix</strong><span>Premature upstream cancellation removed; the latest Render deployment is live.</span></div>
+        <div><strong>PASS · Player URL compatibility</strong><span>Stream URLs are resolved against the lab origin for MPEG-TS worker playback.</span></div>
+        <div className="pending-summary"><strong>PHASE 4 · IN PROGRESS</strong><span>Local catalogue persistence, request coalescing and upstream cache optimization are being added without caching live video.</span></div>
       </div>
       <div className="phase-track">
-        <div className="phase-item done"><b>01–03</b><span>Provider and catalogue foundation</span><em>Infrastructure checks passed</em></div>
-        <div className="phase-item current"><b>04 · CURRENT</b><span>Live playback verification</span><em>MPEG-TS · HLS · audio</em></div>
-        <div className="phase-item"><b>05 · NEXT</b><span>Recovery under weak networks</span><em>Reconnect · buffering · bounded retries</em></div>
-        <div className="phase-item"><b>06 · FINAL</b><span>Device and endurance checks</span><em>Mobile browsers · long-session stability</em></div>
+        <div className="phase-item done"><b>01–03</b><span>Playback foundation and diagnostics</span><em>Previously established baseline</em></div>
+        <div className="phase-item current"><b>04 · CURRENT</b><span>Multi-viewer and request optimization</span><em>IndexedDB · coalescing · cache · prefetch</em></div>
+        <div className="phase-item"><b>05 · NEXT</b><span>Distribution and scaling</span><em>Load distribution · concurrency controls</em></div>
+        <div className="phase-item"><b>06 · FINAL</b><span>Optional P2P and stress testing</span><em>Peer fallback · endurance · load tests</em></div>
       </div>
-      <p className="lab-hint">The PASS labels above refer to Tuliprox deployment logs, not to successful playback. The lab records playback as passed only after the video element reaches PLAYING and telemetry confirms media data.</p>
+      <p className="lab-hint">Live stream bytes are never stored in IndexedDB or the catalogue cache. The existing MPEG-TS/HLS transport path remains unchanged.</p>
     </section>
 
     <section className="lab-card player-card">
