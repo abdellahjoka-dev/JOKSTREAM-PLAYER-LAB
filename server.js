@@ -36,12 +36,17 @@ async function fetchCatalogWhenReady(action) {
   let lastError;
   for (let attempt = 0; attempt <= CATALOG_RETRY_DELAYS.length; attempt += 1) {
     try {
+      catalogStats[action].upstreamFetches += 1;
       const upstream = await fetch(xtreamUrl(action), {
         headers: { accept: 'application/json' },
         signal: AbortSignal.timeout(8000)
       });
       const body = await upstream.text();
-      if (!upstream.ok) throw new Error('Upstream HTTP ' + upstream.status + ' · ' + body.slice(0, 180));
+      if (!upstream.ok) {
+        const error = new Error('Upstream HTTP ' + upstream.status + ' · ' + body.slice(0, 180));
+        error.status = upstream.status;
+        throw error;
+      }
       let data;
       try { data = JSON.parse(body); } catch { throw new Error('Tuliprox returned non-JSON catalogue data'); }
       if (!Array.isArray(data)) throw new Error('Unexpected Tuliprox catalogue shape');
@@ -52,6 +57,7 @@ async function fetchCatalogWhenReady(action) {
     } catch (error) {
       lastError = error;
       catalogStats[action].lastError = String(error?.message || error).slice(0, 220);
+      if (error?.status && ![429, 502, 503, 504].includes(error.status)) break;
       if (attempt >= CATALOG_RETRY_DELAYS.length) break;
       catalogStats[action].retries += 1;
       await sleep(CATALOG_RETRY_DELAYS[attempt]);
@@ -79,7 +85,6 @@ async function catalog(res, action) {
     }
   }
   catalogStats[action].miss += 1;
-  catalogStats[action].upstreamFetches += 1;
   const request = (async () => {
     const data = await fetchCatalogWhenReady(action);
     catalogCache.set(action, { data, savedAt: Date.now() });
