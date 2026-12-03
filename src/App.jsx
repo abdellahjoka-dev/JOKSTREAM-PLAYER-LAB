@@ -76,6 +76,11 @@ export default function App() {
   const selectedRef = useRef(null);
   const modeRef = useRef('idle');
   const sourceRef = useRef('');
+  const recoveryTimer = useRef(null);
+  const recoveryAttempts = useRef(0);
+  const manualStop = useRef(true);
+  const firstFrameRecorded = useRef(false);
+  const waitingSince = useRef(0);
   const [channels, setChannels] = useState([]);
   const [categories, setCategories] = useState([]);
   const [selected, setSelected] = useState(null);
@@ -86,7 +91,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [logs, setLogs] = useState([]);
   const [metrics, setMetrics] = useState(emptyMetrics);
-  const [session, setSession] = useState({ plays: 0, errors: 0, stalls: 0, startedAt: '—' });
+  const [session, setSession] = useState({ plays: 0, errors: 0, stalls: 0, recoveries: 0, startedAt: '—' });
   const [lastUpdated, setLastUpdated] = useState('—');
   const [busy, setBusy] = useState(false);
 
@@ -95,7 +100,11 @@ export default function App() {
     setLogs(previous => [entry, ...previous].slice(0, 100));
   };
 
-  const stop = () => {
+  const stop = (userInitiated = true) => {
+    if (userInitiated) manualStop.current = true;
+    if (recoveryTimer.current) clearTimeout(recoveryTimer.current);
+    recoveryTimer.current = null;
+    waitingSince.current = 0;
     generation.current += 1;
     try { engineRef.current?.destroy(); } catch {}
     engineRef.current = null;
@@ -107,9 +116,35 @@ export default function App() {
     }
   };
 
+  function scheduleRecovery(reason, delay = 2500) {
+    if (manualStop.current || recoveryTimer.current || !selectedRef.current || recoveryAttempts.current >= 2) return;
+    const attempt = recoveryAttempts.current + 1;
+    recoveryAttempts.current = attempt;
+    log('AUTO RECOVERY SCHEDULED · attempt ' + attempt + '/2 · ' + reason, 'warn');
+    setStatus('Connection recovery · attempt ' + attempt + '/2…');
+    recoveryTimer.current = setTimeout(() => {
+      recoveryTimer.current = null;
+      if (manualStop.current) return;
+      const channel = selectedRef.current;
+      const retryMode = modeRef.current === 'idle' ? 'mpegts' : modeRef.current;
+      if (channel) {
+        setSession(previous => ({ ...previous, recoveries: (previous.recoveries || 0) + 1 }));
+        play(channel, retryMode, true);
+      }
+    }, delay);
+  }
+
   useEffect(() => {
     loadCatalog();
-    return () => { try { engineRef.current?.destroy(); } catch {} };
+    const watchdog = setInterval(() => {
+      if (manualStop.current || modeRef.current === 'idle' || !waitingSince.current) return;
+      if (Date.now() - waitingSince.current >= 45000) scheduleRecovery('media remained waiting for 45 seconds', 1000);
+    }, 5000);
+    return () => {
+      clearInterval(watchdog);
+      if (recoveryTimer.current) clearTimeout(recoveryTimer.current);
+      try { engineRef.current?.destroy(); } catch {}
+    };
   }, []);
 
   async function loadCatalog() {
@@ -138,7 +173,19 @@ export default function App() {
         api('/api/live/streams')
       ]);
       if (!Array.isArray(streamData)) throw new Error(streamData?.error || 'Invalid live streams response');
-      const nextCategories = Array.isArray(catData) ? catData : [];
+      let nextCategories = Array.isArray(catData) ? catData : [];
+      // Some Xtream-compatible outputs omit get_live_categories while each
+      // stream still carries category_id/category_name. Derive a usable list.
+      if (!nextCategories.length) {
+        const derived = new Map();
+        for (const item of streamData) {
+          const id = item.category_id;
+          const name = item.category_name;
+          if (id != null && name) derived.set(String(id), { category_id: id, category_name: name });
+        }
+        nextCategories = [...derived.values()].sort((a, b) => String(a.category_name).localeCompare(String(b.category_name)));
+        if (nextCategories.length) log('CATEGORIES DERIVED FROM STREAM CATALOGUE · ' + nextCategories.length, 'warn');
+      }
       const snapshot = { categories: nextCategories, channels: streamData, savedAt: new Date().toISOString() };
       setCategories(nextCategories);
       setChannels(streamData);
@@ -182,9 +229,13 @@ export default function App() {
     }));
   }
 
-  async function play(channel, requestedMode = 'mpegts') {
+  async function play(channel, requestedMode = 'mpegts', isRecovery = false) {
     if (!channel) return;
-    stop();
+    stop(false);
+    manualStop.current = false;
+    if (!isRecovery) recoveryAttempts.current = 0;
+    firstFrameRecorded.current = false;
+    waitingSince.current = 0;
     const currentGeneration = generation.current;
     selectedRef.current = channel;
     modeRef.current = requestedMode;
@@ -225,6 +276,7 @@ export default function App() {
             if (data.fatal) {
               setSession(previous => ({ ...previous, errors: previous.errors + 1 }));
               setStatus('HLS error · ' + data.details + (data.response?.code ? ' · HTTP ' + data.response.code : ''));
+              scheduleRecovery('fatal HLS error: ' + data.details, 1500);
             }
           });
           hls.loadSource(source);
@@ -251,6 +303,7 @@ export default function App() {
           log('MPEGTS ERROR · ' + message, 'error');
           setSession(previous => ({ ...previous, errors: previous.errors + 1 }));
           setStatus('MPEG-TS error · ' + message);
+          scheduleRecovery('MPEG-TS error: ' + message, 1500);
         });
         player.on(mpegts.Events.MEDIA_INFO, info => {
           const videoCodec = info.videoCodec || 'Unknown';
@@ -287,20 +340,26 @@ export default function App() {
   }
 
   function onPlaying() {
+    waitingSince.current = 0;
     const elapsed = ((performance.now() - startedAt.current) / 1000).toFixed(2);
-    setMetrics(previous => ({ ...previous, firstFrame: elapsed + ' s' }));
+    if (!firstFrameRecorded.current) {
+      firstFrameRecorded.current = true;
+      setMetrics(previous => ({ ...previous, firstFrame: elapsed + ' s' }));
+      log('PLAYING · first frame in ' + elapsed + ' s');
+      if (modeRef.current === 'aac-check') log('AAC CHECK · media element entered PLAYING; browser accepted the current audio/video stream');
+    }
     setStatus('PLAYING · ' + (selectedRef.current?.name || 'Live channel'));
-    log('PLAYING · first frame/event in ' + elapsed + ' s');
-    if (modeRef.current === 'aac-check') log('AAC CHECK · media element entered PLAYING; browser accepted the current audio/video stream');
     updateVideoMetrics();
   }
   function onWaiting() {
+    if (!waitingSince.current) waitingSince.current = Date.now();
     setStatus('Buffering · waiting for stream data…');
     log('BUFFERING / WAITING', 'warn');
   }
   function onStalled() {
+    if (!waitingSince.current) waitingSince.current = Date.now();
     setStatus('Network stalled · no new media data received');
-    log('NETWORK STALLED', 'warn');
+    log('NETWORK STALLED · recovery watchdog armed', 'warn');
     setSession(previous => ({ ...previous, stalls: previous.stalls + 1 }));
   }
   function onError() {
@@ -309,10 +368,18 @@ export default function App() {
     const message = 'HTMLMediaError code=' + video.error.code + ' · ' + (video.error.message || 'No browser detail');
     setStatus(message);
     log(message, 'error');
+    scheduleRecovery('HTML media error: ' + message, 1500);
   }
 
-  function copyReport() {
+  async function copyReport() {
     const video = videoRef.current;
+    let serverDiagnostics = 'unavailable';
+    try {
+      const response = await fetch('/api/diagnostics', { cache: 'no-store' });
+      if (response.ok) serverDiagnostics = JSON.stringify(await response.json());
+    } catch (error) {
+      serverDiagnostics = 'request failed: ' + (error?.message || error);
+    }
     const report = [
       'JOKSTREAM PLAYER LAB · DIAGNOSTIC REPORT',
       'Generated: ' + new Date().toISOString(),
@@ -320,18 +387,20 @@ export default function App() {
       'Upstream: Tuliprox 3.3.216 · latest import: 76,778 channels / 213 groups / 0 input errors · output target success (deployment log)',
       'Roadmap: Phase 4 catalogue caching/request coalescing · Phase 5 distribution and scaling · Phase 6 optional P2P and stress testing',
       'Catalogue cache: IndexedDB local snapshot with background refresh; duplicate in-flight GETs coalesced in the browser; server-side upstream cache enabled.',
+      'Server catalogue diagnostics: ' + serverDiagnostics,
       'Last catalogue update: ' + lastUpdated,
       'Selected channel: ' + (selected?.name || 'None') + ' · ID ' + (selected?.stream_id || '—'),
       'Playback mode: ' + mode,
       'Stream URL: ' + (sourceRef.current || '—'),
       'Status: ' + status,
-      'Session: plays=' + session.plays + ', errors=' + session.errors + ', stalls=' + session.stalls + ', started=' + session.startedAt,
+      'Session: plays=' + session.plays + ', errors=' + session.errors + ', stalls=' + session.stalls + ', recoveries=' + (session.recoveries || 0) + ', started=' + session.startedAt,
       'Metrics: ' + JSON.stringify(metrics),
       'Browser: ' + navigator.userAgent,
       'MSE: ' + (typeof MediaSource !== 'undefined'),
       'MPEG-TS supported: ' + mpegts.isSupported(),
       'HLS.js supported: ' + Hls.isSupported(),
       'AAC playback capability: ' + (video?.canPlayType('audio/aac') || 'unknown'),
+      'Auto recovery: maximum 2 attempts per manual play; P2P disabled.',
       'Video element: readyState=' + (video?.readyState ?? '—') + ', networkState=' + (video?.networkState ?? '—'),
       '',
       'EVENT LOG (newest first)',
@@ -361,15 +430,15 @@ export default function App() {
         <div><strong>PASS · Tuliprox and catalogue foundation</strong><span>Latest import reported 76,778 channels · 213 groups · 0 input errors.</span></div>
         <div><strong>PASS · Stream proxy stability fix</strong><span>Premature upstream cancellation removed; the latest Render deployment is live.</span></div>
         <div><strong>PASS · Player URL compatibility</strong><span>Stream URLs are resolved against the lab origin for MPEG-TS worker playback.</span></div>
-        <div className="pending-summary"><strong>PHASE 4 · IN PROGRESS</strong><span>Local catalogue persistence, request coalescing and upstream cache optimization are being added without caching live video.</span></div>
+        <div className="pending-summary"><strong>INTEGRATED ENGINE · TESTING</strong><span>Playback diagnostics, bounded recovery, network monitoring and catalogue caching now share one controlled playback path.</span></div>
       </div>
       <div className="phase-track">
         <div className="phase-item done"><b>01–03</b><span>Playback foundation and diagnostics</span><em>Previously established baseline</em></div>
-        <div className="phase-item current"><b>04 · CURRENT</b><span>Multi-viewer and request optimization</span><em>IndexedDB · coalescing · cache · prefetch</em></div>
+        <div className="phase-item current"><b>04 · CURRENT</b><span>Integrated resilience and request optimization</span><em>Recovery · telemetry · IndexedDB · coalescing · cache</em></div>
         <div className="phase-item"><b>05 · NEXT</b><span>Distribution and scaling</span><em>Load distribution · concurrency controls</em></div>
         <div className="phase-item"><b>06 · FINAL</b><span>Optional P2P and stress testing</span><em>Peer fallback · endurance · load tests</em></div>
       </div>
-      <p className="lab-hint">Live stream bytes are never stored in IndexedDB or the catalogue cache. The existing MPEG-TS/HLS transport path remains unchanged.</p>
+      <p className="lab-hint">Live stream bytes are never stored in IndexedDB or the catalogue cache. MPEG-TS/HLS remain the primary transport; automatic recovery is bounded to two attempts per manual play. P2P remains disabled.</p>
     </section>
 
     <section className="lab-card player-card">
@@ -386,7 +455,7 @@ export default function App() {
         <button disabled={!selected || busy} onClick={() => play(selected, 'mpegts')}>▶ Test MPEG-TS</button>
         <button className="hls-button" disabled={!selected || busy} onClick={() => play(selected, 'hls')}>Test HLS</button>
         <button className="aac-button" disabled={!selected || busy} onClick={() => play(selected, 'aac-check')}>♫ AAC Audio Check</button>
-        <button className="stop-button" onClick={() => { stop(); setMode('idle'); modeRef.current = 'idle'; setStatus('Playback stopped'); log('PLAYBACK STOPPED'); }}>Stop</button>
+        <button className="stop-button" onClick={() => { stop(); recoveryAttempts.current = 0; setMode('idle'); modeRef.current = 'idle'; setStatus('Playback stopped'); log('PLAYBACK STOPPED'); }}>Stop</button>
         <button className="report-button" onClick={copyReport}>Copy All Report</button>
       </div>
       <p className="lab-hint">MPEG-TS uses the channel's declared container extension, falling back to .ts. HLS explicitly requests .m3u8. AAC Audio Check inspects the audio track reported by the source; it does not transcode or modify the provider stream.</p>
@@ -430,7 +499,7 @@ export default function App() {
         <div className="lab-metric"><span>MSE support</span><b>{typeof MediaSource !== 'undefined' ? 'Available' : 'Unavailable'}</b></div>
         <div className="lab-metric"><span>MPEG-TS support</span><b>{mpegts.isSupported() ? 'Available' : 'Unavailable'}</b></div>
         <div className="lab-metric"><span>HLS.js support</span><b>{Hls.isSupported() ? 'Available' : 'Native / unavailable'}</b></div>
-        <div className="lab-metric"><span>Session plays / errors / stalls</span><b>{session.plays} / {session.errors} / {session.stalls}</b></div>
+        <div className="lab-metric"><span>Session plays / errors / stalls / recoveries</span><b>{session.plays} / {session.errors} / {session.stalls} / {session.recoveries || 0}</b></div>
         <div className="lab-log">
           <div className="log-heading"><b>Event & Error Log</b><span>{logs.length} events</span></div>
           {logs.length ? logs.map((item, index) => <div className={'log-entry ' + item.level} key={index}><time>{item.time}</time><span>{item.message}</span></div>) : <p>No events recorded yet.</p>}
