@@ -85,7 +85,7 @@ export default function App() {
       setChannels(streamData);
       setLastUpdated(now());
       setStatus('Catalogue ready · ' + streamData.length.toLocaleString() + ' live channels');
-      log('CATALOG LOADED · ' + streamData.length + ' live channels · ' + (Array.isArray(catData) ? catData.length : 0) + ' categories);
+      log('CATALOG LOADED · ' + streamData.length + ' live channels · ' + (Array.isArray(catData) ? catData.length : 0) + ' categories');
     } catch (error) {
       setStatus('Catalogue error · ' + (error?.message || error));
       log('CATALOG ERROR · ' + (error?.message || error), 'error');
