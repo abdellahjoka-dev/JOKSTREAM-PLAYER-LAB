@@ -23,18 +23,48 @@ function xtreamUrl(action) {
   u.searchParams.set('action', action);
   return u;
 }
+const catalogCache = new Map();
+const catalogInflight = new Map();
 async function catalog(res, action) {
   if (!credentialsReady()) return send(res, 503, { error: 'Tuliprox output credentials are not configured on this test service.' });
-  try {
+  const ttl = action === 'get_live_categories' ? 15 * 60 * 1000 : 5 * 60 * 1000;
+  const cached = catalogCache.get(action);
+  if (cached && Date.now() - cached.savedAt < ttl) {
+    res.setHeader('x-jokstream-catalog-cache', 'HIT');
+    return send(res, 200, cached.data);
+  }
+  if (catalogInflight.has(action)) {
+    try {
+      const data = await catalogInflight.get(action);
+      res.setHeader('x-jokstream-catalog-cache', 'COALESCED');
+      return send(res, 200, data);
+    } catch (error) {
+      return send(res, 502, { error: 'Tuliprox catalogue request failed', detail: error.message });
+    }
+  }
+  const request = (async () => {
     const upstream = await fetch(xtreamUrl(action), { headers: { accept: 'application/json' } });
     const text = await upstream.text();
-    if (!upstream.ok) return send(res, upstream.status, { error: 'Tuliprox catalogue request failed', upstreamStatus: upstream.status, detail: text.slice(0, 400) });
+    if (!upstream.ok) throw new Error('Upstream HTTP ' + upstream.status + ' · ' + text.slice(0, 250));
     let data;
-    try { data = JSON.parse(text); } catch { return send(res, 502, { error: 'Tuliprox returned non-JSON catalogue data', detail: text.slice(0, 300) }); }
-    if (!Array.isArray(data)) return send(res, 502, { error: 'Unexpected Tuliprox catalogue shape', detail: JSON.stringify(data).slice(0, 300) });
-    send(res, 200, data);
+    try { data = JSON.parse(text); } catch { throw new Error('Tuliprox returned non-JSON catalogue data'); }
+    if (!Array.isArray(data)) throw new Error('Unexpected Tuliprox catalogue shape');
+    catalogCache.set(action, { data, savedAt: Date.now() });
+    return data;
+  })();
+  catalogInflight.set(action, request);
+  try {
+    const data = await request;
+    res.setHeader('x-jokstream-catalog-cache', 'MISS');
+    return send(res, 200, data);
   } catch (error) {
-    send(res, 502, { error: 'Cannot reach Tuliprox', detail: error.message });
+    if (cached) {
+      res.setHeader('x-jokstream-catalog-cache', 'STALE');
+      return send(res, 200, cached.data);
+    }
+    return send(res, 502, { error: 'Tuliprox catalogue request failed', detail: error.message });
+  } finally {
+    if (catalogInflight.get(action) === request) catalogInflight.delete(action);
   }
 }
 async function stream(req, res, id, ext) {
