@@ -63,7 +63,7 @@ function extensionOf(channel, forced = '') {
 
 const now = () => new Date().toLocaleTimeString();
 // ISO-BMFF codec mp4a.40.2 is AAC-LC even when the source does not spell out "AAC".
-const isAacCodec = codec => /aac|mp4a\.40\.[2-5]/i.test(String(codec || ''));
+const isAacCodec = codec => /aac|mp4a\.40\.(?:[1-5]|29)/i.test(String(codec || ''));
 const emptyMetrics = () => ({
   firstFrame: '—', buffer: '—', currentTime: '—', videoCodec: '—', audioCodec: '—',
   resolution: '—', networkSpeed: '—', decodedFrames: '—', droppedFrames: '—', aacCheck: 'Not tested',
@@ -83,6 +83,8 @@ export default function App() {
   const manualStop = useRef(true);
   const firstFrameRecorded = useRef(false);
   const waitingSince = useRef(0);
+  const lastProgressAt = useRef(0);
+  const lastTimePosition = useRef(-1);
   const [channels, setChannels] = useState([]);
   const [categories, setCategories] = useState([]);
   const [selected, setSelected] = useState(null);
@@ -93,7 +95,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [logs, setLogs] = useState([]);
   const [metrics, setMetrics] = useState(emptyMetrics);
-  const [session, setSession] = useState({ plays: 0, errors: 0, stalls: 0, recoveries: 0, startedAt: '—' });
+  const [session, setSession] = useState({ plays: 0, errors: 0, stalls: 0, recoveries: 0, waitingEvents: 0, bufferingSeconds: 0, startedAt: '—' });
   const [lastUpdated, setLastUpdated] = useState('—');
   const [busy, setBusy] = useState(false);
 
@@ -107,6 +109,8 @@ export default function App() {
     if (recoveryTimer.current) clearTimeout(recoveryTimer.current);
     recoveryTimer.current = null;
     waitingSince.current = 0;
+    lastProgressAt.current = 0;
+    lastTimePosition.current = -1;
     generation.current += 1;
     try { engineRef.current?.destroy(); } catch {}
     engineRef.current = null;
@@ -146,9 +150,34 @@ export default function App() {
 
   useEffect(() => {
     loadCatalog();
-    const watchdog = setInterval(() => {
-      if (manualStop.current || modeRef.current === 'idle' || !waitingSince.current) return;
-      if (Date.now() - waitingSince.current >= 45000) scheduleRecovery('media remained waiting for 45 seconds', 1000);
+    const watchdog = setInterval(async () => {
+      const video = videoRef.current;
+      if (!video || manualStop.current || modeRef.current === 'idle' || video.paused || video.seeking || video.ended) return;
+
+      const stamp = Date.now();
+      if (Number.isFinite(video.currentTime) && video.currentTime > lastTimePosition.current + 0.12) {
+        lastTimePosition.current = video.currentTime;
+        lastProgressAt.current = stamp;
+      }
+      const noProgressMs = lastProgressAt.current ? stamp - lastProgressAt.current : stamp - startedAt.current;
+      const waitingMs = waitingSince.current ? stamp - waitingSince.current : 0;
+      const starved = video.readyState < 3 || waitingMs > 0;
+      if (starved && noProgressMs >= 30000) {
+        scheduleRecovery('playback position did not advance for ' + Math.round(noProgressMs / 1000) + ' seconds · readyState=' + video.readyState, 1000);
+      }
+
+      // The server measures bytes actually forwarded from Tuliprox; this is
+      // independent of MSE's internal speed counter and works with blob URLs.
+      try {
+        const response = await fetch('/api/diagnostics', { cache: 'no-store' });
+        if (response.ok) {
+          const data = await response.json();
+          const speed = data.streamTelemetry?.currentKBps;
+          if (Number.isFinite(speed)) {
+            setMetrics(previous => ({ ...previous, networkSpeed: Math.round(speed) + ' KB/s · proxy' }));
+          }
+        }
+      } catch {}
     }, 5000);
     return () => {
       clearInterval(watchdog);
@@ -229,6 +258,10 @@ export default function App() {
     if (!video) return;
     const ahead = video.buffered.length
       ? Math.max(0, video.buffered.end(video.buffered.length - 1) - video.currentTime) : 0;
+    if (!video.paused && Number.isFinite(video.currentTime) && video.currentTime > lastTimePosition.current + 0.12) {
+      lastTimePosition.current = video.currentTime;
+      lastProgressAt.current = Date.now();
+    }
     setMetrics(previous => ({
       ...previous,
       buffer: ahead.toFixed(1) + ' s',
@@ -246,6 +279,8 @@ export default function App() {
     if (!isRecovery) recoveryAttempts.current = 0;
     firstFrameRecorded.current = false;
     waitingSince.current = 0;
+    lastProgressAt.current = Date.now();
+    lastTimePosition.current = -1;
     const currentGeneration = generation.current;
     selectedRef.current = channel;
     modeRef.current = requestedMode;
@@ -268,9 +303,19 @@ export default function App() {
     try {
       if (requestedMode === 'hls') {
         if (Hls.isSupported()) {
+          const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+          const weakNetwork = Boolean(connection && (
+            connection.saveData ||
+            /2g|3g/i.test(String(connection.effectiveType || '')) ||
+            (Number.isFinite(connection.downlink) && connection.downlink > 0 && connection.downlink < 2.5)
+          ));
+          log('NETWORK PROFILE · ' + (connection?.effectiveType || 'unknown') +
+            (Number.isFinite(connection?.downlink) ? ' · downlink=' + connection.downlink + ' Mbps' : '') +
+            ' · ' + (weakNetwork ? 'buffer-protective' : 'standard'));
           const hls = new Hls({
             enableWorker: true, lowLatencyMode: false, backBufferLength: 30,
-            maxBufferLength: 30, maxMaxBufferLength: 60
+            maxBufferLength: weakNetwork ? 45 : 30,
+            maxMaxBufferLength: weakNetwork ? 90 : 60
           });
           engineRef.current = hls;
           hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
@@ -298,12 +343,24 @@ export default function App() {
         }
       } else {
         if (!mpegts.isSupported()) throw new Error('MSE / MPEG-TS playback is not supported by this browser');
+        const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+        const weakNetwork = Boolean(connection && (
+          connection.saveData ||
+          /2g|3g/i.test(String(connection.effectiveType || '')) ||
+          (Number.isFinite(connection.downlink) && connection.downlink > 0 && connection.downlink < 2.5)
+        ));
+        log('NETWORK PROFILE · ' + (connection?.effectiveType || 'unknown') +
+          (Number.isFinite(connection?.downlink) ? ' · downlink=' + connection.downlink + ' Mbps' : '') +
+          ' · ' + (weakNetwork ? 'buffer-protective' : 'standard'));
         const player = mpegts.createPlayer(
           { type: 'mpegts', isLive: true, url: source },
           {
-            enableWorker: true, enableStashBuffer: true, stashInitialSize: 384 * 1024,
-            lazyLoad: false, liveBufferLatencyChasing: true, liveBufferLatencyMaxLatency: 12,
-            liveBufferLatencyMinRemain: 3, autoCleanupSourceBuffer: true,
+            enableWorker: true, enableStashBuffer: true,
+            stashInitialSize: weakNetwork ? 768 * 1024 : 384 * 1024,
+            lazyLoad: false, liveBufferLatencyChasing: true,
+            liveBufferLatencyMaxLatency: weakNetwork ? 24 : 12,
+            liveBufferLatencyMinRemain: weakNetwork ? 8 : 3,
+            autoCleanupSourceBuffer: true,
             autoCleanupMaxBackwardDuration: 45, autoCleanupMinBackwardDuration: 15
           }
         );
@@ -350,7 +407,15 @@ export default function App() {
   }
 
   function onPlaying() {
+    if (waitingSince.current) {
+      const waitedMs = Math.max(0, Date.now() - waitingSince.current);
+      totalWaitingMs.current = (totalWaitingMs.current || 0) + waitedMs;
+      setSession(previous => ({ ...previous, bufferingSeconds: Number(((previous.bufferingSeconds || 0) + waitedMs / 1000).toFixed(1)) }));
+      log('BUFFER RECOVERED · waited ' + (waitedMs / 1000).toFixed(1) + 's · playback advanced again', waitedMs >= 5000 ? 'warn' : 'info');
+    }
     waitingSince.current = 0;
+    lastProgressAt.current = Date.now();
+    if (videoRef.current) lastTimePosition.current = videoRef.current.currentTime;
     const elapsed = ((performance.now() - startedAt.current) / 1000).toFixed(2);
     if (!firstFrameRecorded.current) {
       firstFrameRecorded.current = true;
@@ -362,9 +427,12 @@ export default function App() {
     updateVideoMetrics();
   }
   function onWaiting() {
-    if (!waitingSince.current) waitingSince.current = Date.now();
-    setStatus('Buffering · waiting for stream data…');
-    log('BUFFERING / WAITING', 'warn');
+    if (!waitingSince.current) {
+      waitingSince.current = Date.now();
+      setSession(previous => ({ ...previous, waitingEvents: (previous.waitingEvents || 0) + 1 }));
+      setStatus('Buffering · waiting for stream data…');
+      log('BUFFERING STARTED · waiting for media data', 'warn');
+    }
   }
   function onStalled() {
     if (!waitingSince.current) waitingSince.current = Date.now();
@@ -403,14 +471,14 @@ export default function App() {
       'Playback mode: ' + mode,
       'Stream URL: ' + (sourceRef.current || '—'),
       'Status: ' + status,
-      'Session: plays=' + session.plays + ', errors=' + session.errors + ', stalls=' + session.stalls + ', recoveries=' + (session.recoveries || 0) + ', started=' + session.startedAt,
+      'Session: plays=' + session.plays + ', errors=' + session.errors + ', stalls=' + session.stalls + ', recoveries=' + (session.recoveries || 0) + ', waitingEvents=' + (session.waitingEvents || 0) + ', bufferingSeconds=' + (session.bufferingSeconds || 0) + ', started=' + session.startedAt,
       'Metrics: ' + JSON.stringify(metrics),
       'Browser: ' + navigator.userAgent,
       'MSE: ' + (typeof MediaSource !== 'undefined'),
       'MPEG-TS supported: ' + mpegts.isSupported(),
       'HLS.js supported: ' + Hls.isSupported(),
       'AAC playback capability: ' + (video?.canPlayType('audio/aac') || 'unknown'),
-      'Auto recovery: maximum 2 attempts per manual play; P2P disabled.',
+      'Auto recovery: up to 6 bounded attempts per manual play; triggered by sustained lack of playback progress, not a brief WAITING event. P2P disabled.',
       'Video element: readyState=' + (video?.readyState ?? '—') + ', networkState=' + (video?.networkState ?? '—'),
       '',
       'EVENT LOG (newest first)',
@@ -448,7 +516,7 @@ export default function App() {
         <div className="phase-item"><b>05 · NEXT</b><span>Distribution and scaling</span><em>Load distribution · concurrency controls</em></div>
         <div className="phase-item"><b>06 · FINAL</b><span>Optional P2P and stress testing</span><em>Peer fallback · endurance · load tests</em></div>
       </div>
-      <p className="lab-hint">Live stream bytes are never stored in IndexedDB or the catalogue cache. MPEG-TS/HLS remain the primary transport; automatic recovery is bounded to two attempts per manual play. P2P remains disabled.</p>
+      <p className="lab-hint">Live stream bytes are never stored in IndexedDB or the catalogue cache. Buffer protection adapts only when the device reports a weak connection; recovery waits for sustained loss of playback progress and is bounded to six attempts. P2P remains disabled.</p>
     </section>
 
     <section className="lab-card player-card">
