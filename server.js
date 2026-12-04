@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Readable } from 'node:stream';
+import { spawn } from 'node:child_process';
+import ffmpegPath from 'ffmpeg-static';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 10000);
@@ -25,6 +27,8 @@ function xtreamUrl(action) {
 }
 const activeStreamStates = new Map();
 let nextStreamTelemetryId = 1;
+let activeAacTranscodes = 0;
+const MAX_AAC_TRANSCODES = 1; // Keep the free test instance protected.
 const streamTelemetry = {
   activeStreams: 0,
   requests: 0,
@@ -215,6 +219,104 @@ async function stream(req, res, id, ext) {
     else if (!res.destroyed) res.destroy(error);
   }
 }
+
+async function streamAac(req, res, id, ext) {
+  if (!credentialsReady()) return send(res, 503, { error: 'Tuliprox output credentials are not configured on this test service.' });
+  if (!ffmpegPath) return send(res, 503, { error: 'AAC transcoder is unavailable on this instance.' });
+  if (activeAacTranscodes >= MAX_AAC_TRANSCODES) {
+    return send(res, 503, { error: 'AAC test capacity is busy. Stop the other AAC test first.' });
+  }
+
+  const safeId = encodeURIComponent(id);
+  const url = new URL('/live/' + encodeURIComponent(USER) + '/' + encodeURIComponent(PASS) + '/' + safeId + '.' + ext, UPSTREAM);
+  const controller = new AbortController();
+  let input;
+  let ffmpeg;
+  let finished = false;
+  let counted = false;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    if (counted) activeAacTranscodes = Math.max(0, activeAacTranscodes - 1);
+  };
+
+  try {
+    const upstream = await fetch(url, {
+      headers: req.headers['user-agent'] ? { 'user-agent': req.headers['user-agent'] } : {},
+      redirect: 'follow',
+      signal: controller.signal
+    });
+    if (!upstream.ok || !upstream.body) {
+      const status = upstream.status || 502;
+      try { await upstream.body?.cancel(); } catch {}
+      return send(res, status, { error: 'Tuliprox AAC input failed', upstreamStatus: status });
+    }
+
+    ffmpeg = spawn(ffmpegPath, [
+      '-hide_banner', '-loglevel', 'error',
+      '-fflags', '+genpts',
+      '-i', 'pipe:0',
+      '-map', '0:v:0?', '-map', '0:a:0?',
+      '-c:v', 'copy',
+      '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-ar', '48000',
+      '-mpegts_flags', '+resend_headers',
+      '-muxdelay', '0', '-muxpreload', '0',
+      '-f', 'mpegts', 'pipe:1'
+    ], { stdio: ['pipe', 'pipe', 'pipe'] });
+    activeAacTranscodes += 1;
+    counted = true;
+
+    res.writeHead(200, {
+      'content-type': 'video/mp2t',
+      'cache-control': 'no-store',
+      'x-jokstream-audio': 'aac-transcoded'
+    });
+
+    input = Readable.fromWeb(upstream.body);
+    input.on('error', error => {
+      if (!finished) {
+        finish();
+        if (!res.destroyed) res.destroy(error);
+      }
+    });
+    ffmpeg.stdin.on('error', () => {}); // Upstream may close before FFmpeg.
+    ffmpeg.stdout.pipe(res);
+    input.pipe(ffmpeg.stdin);
+
+    ffmpeg.stderr.on('data', chunk => {
+      const message = String(chunk || '').trim();
+      if (message) console.warn('AAC_TRANSCODE_FFMPEG:', message.slice(0, 240));
+    });
+    ffmpeg.on('error', error => {
+      finish();
+      if (!res.headersSent && !res.destroyed) send(res, 502, { error: 'AAC transcoder failed to start', detail: error.message });
+      else if (!res.destroyed) res.destroy(error);
+    });
+    ffmpeg.on('close', (code, signal) => {
+      finish();
+      if (!res.destroyed && !res.writableEnded) {
+        if (code === 0) res.end();
+        else if (!res.headersSent) send(res, 502, { error: 'AAC transcoder exited', code, signal });
+        else res.destroy(new Error('AAC transcoder exited with code ' + code));
+      }
+    });
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        controller.abort();
+        input?.destroy();
+        try { ffmpeg?.kill('SIGKILL'); } catch {}
+      }
+      finish();
+    });
+    res.on('finish', finish);
+  } catch (error) {
+    finish();
+    if (error?.name === 'AbortError' && res.destroyed) return;
+    if (!res.headersSent) send(res, 502, { error: 'AAC stream proxy failed', detail: error.message });
+    else if (!res.destroyed) res.destroy(error);
+  }
+}
+
 const mime = { '.js':'text/javascript; charset=utf-8', '.css':'text/css; charset=utf-8', '.html':'text/html; charset=utf-8', '.svg':'image/svg+xml', '.png':'image/png', '.ico':'image/x-icon', '.woff2':'font/woff2' };
 
 const server = http.createServer(async (req, res) => {
@@ -252,6 +354,7 @@ const server = http.createServer(async (req, res) => {
         }))
       },
       liveStreamBytesCached: false,
+      aacTranscoder: { available: Boolean(ffmpegPath), active: activeAacTranscodes, limit: MAX_AAC_TRANSCODES },
       p2pEnabled: false
     });
   }
