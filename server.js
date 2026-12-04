@@ -43,6 +43,58 @@ function updateStreamRates() {
   streamTelemetry.activeStreams = activeStreamStates.size;
   streamTelemetry.currentKBps = [...activeStreamStates.values()].reduce((sum, state) => sum + state.currentKBps, 0);
 }
+const EDGE_CATALOG_SOURCE = process.env.JOKSTREAM_CATALOG_SOURCE === 'edge';
+const edgeCatalogCache = new Map();
+const edgeCatalogInflight = new Map();
+
+async function fetchEdgeJson(pathname) {
+  const response = await fetch(EDGE_ENGINE + pathname, {
+    headers: { accept: 'application/json' },
+    signal: AbortSignal.timeout(30000)
+  });
+  if (!response.ok) throw new Error('Cloudflare Engine HTTP ' + response.status + ' · ' + (await response.text()).slice(0, 180));
+  return response.json();
+}
+
+async function edgeCatalog(action) {
+  const cached = edgeCatalogCache.get(action);
+  const ttl = action === 'get_live_categories' ? 5 * 60 * 1000 : 3 * 60 * 1000;
+  if (cached && Date.now() - cached.savedAt < ttl) return cached.data;
+  if (edgeCatalogInflight.has(action)) return edgeCatalogInflight.get(action);
+  const request = (async () => {
+    if (action === 'get_live_categories') {
+      const result = await fetchEdgeJson('/api/v1/live/categories');
+      if (!result.ok || !Array.isArray(result.data)) throw new Error('Cloudflare live categories response is invalid');
+      const data = result.data.map(row => ({ category_id: row.category_id, category_name: row.category_name }));
+      edgeCatalogCache.set(action, { data, savedAt: Date.now() });
+      return data;
+    }
+    const first = await fetchEdgeJson('/api/v1/live/items?page=1&limit=100');
+    if (!first.ok || !Array.isArray(first.items)) throw new Error('Cloudflare live items response is invalid');
+    const pages = Math.max(1, Number(first.pages || 1));
+    const data = first.items.slice();
+    for (let start = 2; start <= pages; start += 4) {
+      const batch = [];
+      for (let page = start; page < Math.min(start + 4, pages + 1); page += 1) {
+        batch.push(fetchEdgeJson('/api/v1/live/items?page=' + page + '&limit=100'));
+      }
+      const results = await Promise.all(batch);
+      for (const result of results) {
+        if (!result.ok || !Array.isArray(result.items)) throw new Error('Cloudflare live items page is invalid');
+        data.push(...result.items);
+      }
+    }
+    if (Number(first.total || 0) && data.length !== Number(first.total)) {
+      throw new Error('Cloudflare catalogue is incomplete · received ' + data.length + ' of ' + first.total);
+    }
+    edgeCatalogCache.set(action, { data, savedAt: Date.now() });
+    return data;
+  })();
+  edgeCatalogInflight.set(action, request);
+  try { return await request; }
+  finally { if (edgeCatalogInflight.get(action) === request) edgeCatalogInflight.delete(action); }
+}
+
 const catalogCache = new Map();
 const catalogInflight = new Map();
 const catalogStats = {
@@ -97,6 +149,16 @@ async function fetchCatalogWhenReady(action) {
   throw lastError || new Error('Tuliprox catalogue did not become ready');
 }
 async function catalog(res, action) {
+  if (EDGE_CATALOG_SOURCE) {
+    try {
+      const data = await edgeCatalog(action);
+      res.setHeader('x-jokstream-catalog-source', 'cloudflare-d1');
+      return send(res, 200, data);
+    } catch (error) {
+      console.error('EDGE_CATALOG_FAILED:', error.message);
+      return send(res, 502, { error: 'Cloudflare Engine catalogue request failed', detail: error.message });
+    }
+  }
   if (!credentialsReady()) return send(res, 503, { error: 'Tuliprox output credentials are not configured on this test service.' });
   const ttl = action === 'get_live_categories' ? 15 * 60 * 1000 : 5 * 60 * 1000;
   const cached = catalogCache.get(action);
@@ -140,7 +202,9 @@ async function catalog(res, action) {
 async function stream(req, res, id, ext) {
   if (!credentialsReady()) return send(res, 503, { error: 'Tuliprox output credentials are not configured on this test service.' });
   const safeId = encodeURIComponent(id);
-  const url = new URL('/live/' + encodeURIComponent(USER) + '/' + encodeURIComponent(PASS) + '/' + safeId + '.' + ext, UPSTREAM);
+  const url = EDGE_CATALOG_SOURCE
+    ? new URL('/stream/live/' + safeId + '.' + ext, EDGE_ENGINE)
+    : new URL('/live/' + encodeURIComponent(USER) + '/' + encodeURIComponent(PASS) + '/' + safeId + '.' + ext, UPSTREAM);
   const headers = {};
   if (req.headers.range) headers.range = req.headers.range;
   if (req.headers['user-agent']) headers['user-agent'] = req.headers['user-agent'];
@@ -467,6 +531,8 @@ const server = http.createServer(async (req, res) => {
         }))
       },
       liveStreamBytesCached: false,
+      catalogueSource: EDGE_CATALOG_SOURCE ? 'cloudflare-d1' : 'tuliprox-direct',
+      rawStreamSource: EDGE_CATALOG_SOURCE ? 'cloudflare-worker-proxy' : 'tuliprox-direct',
       aacTranscoder: { available: fs.existsSync(FFMPEG_BIN), binary: FFMPEG_BIN, active: activeAacTranscodes, limit: MAX_AAC_TRANSCODES, mode: 'system-ffmpeg-video-copy+audio-aac', startupValidation: true },
       p2pEnabled: false
     });
