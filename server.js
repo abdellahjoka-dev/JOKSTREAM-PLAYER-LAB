@@ -23,19 +23,26 @@ function xtreamUrl(action) {
   u.searchParams.set('action', action);
   return u;
 }
+const activeStreamStates = new Map();
+let nextStreamTelemetryId = 1;
 const streamTelemetry = {
   activeStreams: 0,
   requests: 0,
   totalBytes: 0,
   currentKBps: 0,
   lastSampleAt: null,
-  lastStatus: null
+  lastStatus: null,
+  lastStreamEnd: null
 };
+function updateStreamRates() {
+  streamTelemetry.activeStreams = activeStreamStates.size;
+  streamTelemetry.currentKBps = [...activeStreamStates.values()].reduce((sum, state) => sum + state.currentKBps, 0);
+}
 const catalogCache = new Map();
 const catalogInflight = new Map();
 const catalogStats = {
-  get_live_categories: { hit: 0, miss: 0, coalesced: 0, stale: 0, retries: 0, upstreamFetches: 0, lastSuccessAt: null, lastError: null },
-  get_live_streams: { hit: 0, miss: 0, coalesced: 0, stale: 0, retries: 0, upstreamFetches: 0, lastSuccessAt: null, lastError: null }
+  get_live_categories: { hit: 0, miss: 0, coalesced: 0, stale: 0, retries: 0, upstreamFetches: 0, lastSuccessAt: null, lastError: null, lastResponseShape: null },
+  get_live_streams: { hit: 0, miss: 0, coalesced: 0, stale: 0, retries: 0, upstreamFetches: 0, lastSuccessAt: null, lastError: null, lastResponseShape: null }
 };
 const CATALOG_RETRY_DELAYS = [1000, 2000, 3500, 5000, 7000, 10000, 14000, 16000];
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -57,7 +64,18 @@ async function fetchCatalogWhenReady(action) {
       }
       let data;
       try { data = JSON.parse(body); } catch { throw new Error('Tuliprox returned non-JSON catalogue data'); }
-      if (!Array.isArray(data)) throw new Error('Unexpected Tuliprox catalogue shape');
+      catalogStats[action].lastResponseShape = Array.isArray(data)
+        ? 'array[' + data.length + ']'
+        : data && typeof data === 'object'
+          ? 'object{' + Object.keys(data).slice(0, 8).join(',') + '}'
+          : typeof data;
+      if (!Array.isArray(data)) {
+        const detail = data && typeof data === 'object' ? String(data.error || data.message || data.detail || '') : '';
+        if (/no live entries|id mapping|not ready|rebuild|warming/i.test(detail)) {
+          throw new Error('Tuliprox catalogue is warming up · ' + detail.slice(0, 140));
+        }
+        throw new Error('Unexpected Tuliprox catalogue shape · ' + (detail || catalogStats[action].lastResponseShape));
+      }
       if (data.length === 0) throw new Error('Tuliprox catalogue is not ready yet (empty ' + action + ')');
       catalogStats[action].lastSuccessAt = new Date().toISOString();
       catalogStats[action].lastError = null;
@@ -139,32 +157,39 @@ async function stream(req, res, id, ext) {
     // Abort upstream only when the downstream response is actually abandoned.
     bodyStream = Readable.fromWeb(upstream.body);
     streamTelemetry.requests += 1;
-    streamTelemetry.activeStreams += 1;
     streamTelemetry.lastStatus = upstream.status;
     let streamFinished = false;
-    let sampleBytes = 0;
-    let sampleStartedAt = Date.now();
+    const telemetryId = nextStreamTelemetryId++;
+    const streamState = { startedAt: Date.now(), bytes: 0, sampleBytes: 0, sampleStartedAt: Date.now(), currentKBps: 0, lastByteAt: null };
+    activeStreamStates.set(telemetryId, streamState);
+    updateStreamRates();
     const finishStream = status => {
       if (streamFinished) return;
       streamFinished = true;
-      streamTelemetry.activeStreams = Math.max(0, streamTelemetry.activeStreams - 1);
-      streamTelemetry.currentKBps = 0;
-      streamTelemetry.lastStatus = status;
+      activeStreamStates.delete(telemetryId);
+      streamTelemetry.lastStreamEnd = status;
+      updateStreamRates();
     };
     bodyStream.on('data', chunk => {
       const size = Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(chunk);
-      streamTelemetry.totalBytes += size;
-      sampleBytes += size;
       const stamp = Date.now();
-      const elapsed = stamp - sampleStartedAt;
+      streamTelemetry.totalBytes += size;
+      streamState.bytes += size;
+      streamState.sampleBytes += size;
+      streamState.lastByteAt = new Date(stamp).toISOString();
+      const elapsed = stamp - streamState.sampleStartedAt;
       if (elapsed >= 1000) {
-        streamTelemetry.currentKBps = sampleBytes / 1024 / (elapsed / 1000);
+        streamState.currentKBps = streamState.sampleBytes / 1024 / (elapsed / 1000);
+        streamState.sampleBytes = 0;
+        streamState.sampleStartedAt = stamp;
         streamTelemetry.lastSampleAt = new Date(stamp).toISOString();
-        sampleBytes = 0;
-        sampleStartedAt = stamp;
+        updateStreamRates();
       }
     });
     bodyStream.on('end', () => finishStream('upstream-ended'));
+    bodyStream.on('close', () => {
+      if (!streamFinished && !res.writableEnded) finishStream('body-closed');
+    });
     res.on('finish', () => finishStream('complete'));
     res.on('close', () => {
       if (!res.writableEnded) {
@@ -217,7 +242,14 @@ const server = http.createServer(async (req, res) => {
       catalogueCache: cache,
       streamTelemetry: {
         ...streamTelemetry,
-        currentKBps: sampleFresh ? Number(streamTelemetry.currentKBps.toFixed(1)) : 0
+        activeStreams: activeStreamStates.size,
+        currentKBps: sampleFresh ? Number(streamTelemetry.currentKBps.toFixed(1)) : 0,
+        activeStreamDetails: [...activeStreamStates.entries()].map(([id, state]) => ({
+          id,
+          ageSeconds: Math.max(0, Math.round((Date.now() - state.startedAt) / 1000)),
+          bytes: state.bytes,
+          lastByteAt: state.lastByteAt
+        }))
       },
       liveStreamBytesCached: false,
       p2pEnabled: false
