@@ -10,6 +10,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 10000);
 const DIST = path.join(__dirname, 'dist');
 const UPSTREAM = (process.env.TULIPROX_BASE_URL || 'https://jokstream-tuliprox-engine-v6b1.onrender.com').replace(/\/+$/, '');
+const EDGE_ENGINE = (process.env.JOKSTREAM_EDGE_ENGINE_URL || 'https://jokstream-edge-catalog-test.abdonarjah.workers.dev').replace(/\/+$/, '');
 const USER = process.env.JOKSTREAM_LAB_USERNAME || '';
 const PASS = process.env.JOKSTREAM_LAB_PASSWORD || '';
 
@@ -323,6 +324,61 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   if (url.pathname === '/health' || url.pathname === '/healthcheck') {
     return send(res, 200, { service: 'JOKSTREAM PLAYER LAB', status: 'ok', upstream: UPSTREAM, credentialsConfigured: credentialsReady() });
+  }
+  if (url.pathname === '/api/edge-diagnostics') {
+    const paths = ['/health', '/api/v1/live/categories', '/api/v1/live/items?page=1&limit=10'];
+    const checks = await Promise.all(paths.map(async pathname => {
+      try {
+        const response = await fetch(EDGE_ENGINE + pathname, {
+          headers: { accept: 'application/json' },
+          signal: AbortSignal.timeout(12000)
+        });
+        const raw = await response.text();
+        let body;
+        try { body = JSON.parse(raw); } catch { body = { raw: raw.slice(0, 300) }; }
+        return { path: pathname, status: response.status, ok: response.ok, body };
+      } catch (error) {
+        return { path: pathname, status: 0, ok: false, error: String(error?.message || error).slice(0, 240) };
+      }
+    }));
+    const health = checks[0]?.body || {};
+    const categories = checks[1]?.body || {};
+    const items = checks[2]?.body || {};
+    const diagnosis = checks.every(x => x.status > 0 && x.status < 500)
+      ? (checks[1].status === 503 || categories.error === 'catalogue_sync_pending' || items.error === 'catalogue_sync_pending'
+          ? 'WORKER_REACHABLE_D1_SYNC_PENDING'
+          : checks[1].ok && checks[2].ok
+            ? 'WORKER_AND_D1_API_RESPONDING'
+            : 'WORKER_REACHABLE_BUT_API_ERROR')
+      : 'WORKER_CONNECTION_FAILED';
+    return send(res, 200, {
+      service: 'JOKSTREAM PLAYER LAB → Cloudflare Engine diagnostic',
+      checkedAt: new Date().toISOString(),
+      edgeEngine: EDGE_ENGINE,
+      diagnosis,
+      workerHealth: {
+        httpStatus: checks[0].status,
+        ok: health.ok ?? null,
+        service: health.service ?? null,
+        upstreamConfigured: health.upstream_configured ?? null,
+        storage: health.storage ?? null,
+        catalogues: health.catalogues ?? null
+      },
+      categories: {
+        httpStatus: checks[1].status,
+        ok: categories.ok ?? null,
+        error: categories.error ?? null,
+        count: Array.isArray(categories.data) ? categories.data.length : null
+      },
+      items: {
+        httpStatus: checks[2].status,
+        ok: items.ok ?? null,
+        error: items.error ?? null,
+        total: Number.isFinite(items.total) ? items.total : null,
+        returned: Array.isArray(items.items) ? items.items.length : null
+      },
+      checks
+    });
   }
   if (url.pathname === '/api/live/categories') return catalog(res, 'get_live_categories');
   if (url.pathname === '/api/live/streams') return catalog(res, 'get_live_streams');
