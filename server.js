@@ -358,6 +358,8 @@ const server = http.createServer(async (req, res) => {
       p2pEnabled: false
     });
   }
+  const aacMatch = url.pathname.match(/^\/stream-aac\/([0-9]+)\.([a-zA-Z0-9]{2,8})$/);
+  if (aacMatch) return streamAac(req, res, aacMatch[1], aacMatch[2].toLowerCase());
   const match = url.pathname.match(/^\/stream\/([0-9]+)\.([a-zA-Z0-9]{2,8})$/);
   if (match) return stream(req, res, match[1], match[2].toLowerCase());
 
