@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Readable } from 'node:stream';
 import { spawn } from 'node:child_process';
-import ffmpegPath from 'ffmpeg-static';
+const FFMPEG_BIN = process.env.FFMPEG_PATH || '/usr/bin/ffmpeg';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 10000);
@@ -223,7 +223,7 @@ async function stream(req, res, id, ext) {
 
 async function streamAac(req, res, id, ext) {
   if (!credentialsReady()) return send(res, 503, { error: 'Tuliprox output credentials are not configured on this test service.' });
-  if (!ffmpegPath) return send(res, 503, { error: 'AAC transcoder is unavailable on this instance.' });
+  if (!fs.existsSync(FFMPEG_BIN)) return send(res, 503, { error: 'System FFmpeg is unavailable on this instance.', binary: FFMPEG_BIN });
   if (activeAacTranscodes >= MAX_AAC_TRANSCODES) {
     return send(res, 503, { error: 'AAC test capacity is busy. Stop the other AAC test first.' });
   }
@@ -268,7 +268,7 @@ async function streamAac(req, res, id, ext) {
       return send(res, status, { error: 'Tuliprox AAC input failed', upstreamStatus: status });
     }
 
-    ffmpeg = spawn(ffmpegPath, [
+    ffmpeg = spawn(FFMPEG_BIN, [
       '-hide_banner', '-loglevel', 'warning',
       '-analyzeduration', '5000000', '-probesize', '5000000',
       '-fflags', '+genpts+discardcorrupt',
@@ -467,7 +467,7 @@ const server = http.createServer(async (req, res) => {
         }))
       },
       liveStreamBytesCached: false,
-      aacTranscoder: { available: Boolean(ffmpegPath), active: activeAacTranscodes, limit: MAX_AAC_TRANSCODES, mode: 'video-copy+audio-aac', startupValidation: true },
+      aacTranscoder: { available: fs.existsSync(FFMPEG_BIN), binary: FFMPEG_BIN, active: activeAacTranscodes, limit: MAX_AAC_TRANSCODES, mode: 'system-ffmpeg-video-copy+audio-aac', startupValidation: true },
       p2pEnabled: false
     });
   }
