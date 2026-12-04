@@ -85,6 +85,9 @@ export default function App() {
   const waitingSince = useRef(0);
   const lastProgressAt = useRef(0);
   const lastTimePosition = useRef(-1);
+  const catalogRetryTimer = useRef(null);
+  const catalogRetryAttempt = useRef(0);
+  const recoveryStableTimer = useRef(null);
   const [channels, setChannels] = useState([]);
   const [categories, setCategories] = useState([]);
   const [selected, setSelected] = useState(null);
@@ -108,6 +111,8 @@ export default function App() {
     if (userInitiated) manualStop.current = true;
     if (recoveryTimer.current) clearTimeout(recoveryTimer.current);
     recoveryTimer.current = null;
+    if (recoveryStableTimer.current) clearTimeout(recoveryStableTimer.current);
+    recoveryStableTimer.current = null;
     waitingSince.current = 0;
     lastProgressAt.current = 0;
     lastTimePosition.current = -1;
@@ -122,10 +127,10 @@ export default function App() {
     }
   };
 
-  function scheduleRecovery(reason, delay) {
-    // Tuliprox on the free test instance can cold-start and rebuild its
-    // 76k-item catalogue for ~42 seconds. Spread retries across that window
-    // instead of exhausting them in the first few seconds.
+  function scheduleRecovery(reason) {
+    // Tuliprox can cold-start and rebuild its catalogue; spread retries across that window.
+    if (recoveryStableTimer.current) clearTimeout(recoveryStableTimer.current);
+    recoveryStableTimer.current = null;
     const retryDelays = [2500, 5000, 8000, 12000, 16000, 20000];
     if (manualStop.current || recoveryTimer.current || !selectedRef.current || recoveryAttempts.current >= retryDelays.length) return;
     const attempt = recoveryAttempts.current + 1;
@@ -163,7 +168,7 @@ export default function App() {
       const waitingMs = waitingSince.current ? stamp - waitingSince.current : 0;
       const starved = video.readyState < 3 || waitingMs > 0;
       if (starved && noProgressMs >= 30000) {
-        scheduleRecovery('playback position did not advance for ' + Math.round(noProgressMs / 1000) + ' seconds · readyState=' + video.readyState, 1000);
+        scheduleRecovery('playback position did not advance for ' + Math.round(noProgressMs / 1000) + ' seconds · readyState=' + video.readyState);
       }
 
       // The server measures bytes actually forwarded from Tuliprox; this is
@@ -182,23 +187,29 @@ export default function App() {
     return () => {
       clearInterval(watchdog);
       if (recoveryTimer.current) clearTimeout(recoveryTimer.current);
+      if (catalogRetryTimer.current) clearTimeout(catalogRetryTimer.current);
+      if (recoveryStableTimer.current) clearTimeout(recoveryStableTimer.current);
       try { engineRef.current?.destroy(); } catch {}
     };
   }, []);
 
-  async function loadCatalog() {
-    setLoading(true);
-    setStatus('Loading live catalogue…');
-    log('CATALOG CACHE CHECK started');
+  async function loadCatalog(isBackground = false) {
+    if (!isBackground) {
+      setLoading(true);
+      setStatus('Loading live catalogue…');
+      log('CATALOG CACHE CHECK started');
+    }
     let cached = null;
     try {
       cached = await readCatalogCache();
       if (cached && Array.isArray(cached.channels) && Array.isArray(cached.categories)) {
-        setCategories(cached.categories);
-        setChannels(cached.channels);
-        setLastUpdated(cached.savedAt ? new Date(cached.savedAt).toLocaleString() : 'Local cache');
-        setStatus('Local catalogue cache loaded · refreshing in background…');
-        log('INDEXEDDB CACHE HIT · ' + cached.channels.length + ' channels · ' + cached.categories.length + ' categories');
+        if (!isBackground) {
+          setCategories(cached.categories);
+          setChannels(cached.channels);
+          setLastUpdated(cached.savedAt ? new Date(cached.savedAt).toLocaleString() : 'Local cache');
+          setStatus('Local catalogue cache loaded · refreshing in background…');
+          log('INDEXEDDB CACHE HIT · ' + cached.channels.length + ' channels · ' + cached.categories.length + ' categories');
+        }
       } else {
         log('INDEXEDDB CACHE MISS');
       }
@@ -226,6 +237,9 @@ export default function App() {
         if (nextCategories.length) log('CATEGORIES DERIVED FROM STREAM CATALOGUE · ' + nextCategories.length, 'warn');
       }
       const snapshot = { categories: nextCategories, channels: streamData, savedAt: new Date().toISOString() };
+      if (catalogRetryTimer.current) clearTimeout(catalogRetryTimer.current);
+      catalogRetryTimer.current = null;
+      catalogRetryAttempt.current = 0;
       setCategories(nextCategories);
       setChannels(streamData);
       setLastUpdated(now());
@@ -234,14 +248,24 @@ export default function App() {
       setStatus('Catalogue ready · ' + streamData.length.toLocaleString() + ' live channels');
     } catch (error) {
       if (cached && Array.isArray(cached.channels)) {
-        setStatus('Using saved catalogue · refresh failed: ' + (error?.message || error));
+        if (!isBackground) setStatus('Using saved catalogue · refresh will retry automatically');
         log('CATALOG REFRESH FAILED · retained IndexedDB snapshot · ' + (error?.message || error), 'warn');
       } else {
-        setStatus('Catalogue error · ' + (error?.message || error));
+        if (!isBackground) setStatus('Catalogue error · ' + (error?.message || error));
         log('CATALOG ERROR · ' + (error?.message || error), 'error');
       }
+      const retryDelays = [15000, 30000, 60000, 120000];
+      if (!catalogRetryTimer.current && catalogRetryAttempt.current < retryDelays.length) {
+        const attempt = ++catalogRetryAttempt.current;
+        const wait = retryDelays[attempt - 1];
+        log('CATALOG AUTO-RETRY · attempt ' + attempt + '/' + retryDelays.length + ' in ' + Math.round(wait / 1000) + 's', 'warn');
+        catalogRetryTimer.current = setTimeout(() => {
+          catalogRetryTimer.current = null;
+          loadCatalog(true);
+        }, wait);
+      }
     } finally {
-      setLoading(false);
+      if (!isBackground) setLoading(false);
     }
   }
 
@@ -327,11 +351,12 @@ export default function App() {
             if (level) setMetrics(previous => ({ ...previous, networkSpeed: level.bitrate ? Math.round(level.bitrate / 1000) + ' kbps target' : previous.networkSpeed }));
           });
           hls.on(Hls.Events.ERROR, (_, data) => {
+            if (currentGeneration !== generation.current) return;
             log('HLS ERROR · ' + data.type + ' / ' + data.details + (data.response?.code ? ' · HTTP ' + data.response.code : ''), data.fatal ? 'error' : 'warn');
             if (data.fatal) {
               setSession(previous => ({ ...previous, errors: previous.errors + 1 }));
               setStatus('HLS error · ' + data.details + (data.response?.code ? ' · HTTP ' + data.response.code : ''));
-              scheduleRecovery('fatal HLS error: ' + data.details, 1500);
+              scheduleRecovery('fatal HLS error: ' + data.details);
             }
           });
           hls.loadSource(source);
@@ -366,13 +391,15 @@ export default function App() {
         );
         engineRef.current = player;
         player.on(mpegts.Events.ERROR, (type, detail, info) => {
+          if (currentGeneration !== generation.current) return;
           const message = [type, detail, info?.code, info?.msg].filter(Boolean).join(' / ');
           log('MPEGTS ERROR · ' + message, 'error');
           setSession(previous => ({ ...previous, errors: previous.errors + 1 }));
           setStatus('MPEG-TS error · ' + message);
-          scheduleRecovery('MPEG-TS error: ' + message, 1500);
+          scheduleRecovery('MPEG-TS error: ' + message);
         });
         player.on(mpegts.Events.MEDIA_INFO, info => {
+          if (currentGeneration !== generation.current) return;
           const videoCodec = info.videoCodec || 'Unknown';
           const audioCodec = info.audioCodec || 'Unknown';
           setMetrics(previous => ({ ...previous, videoCodec, audioCodec,
@@ -382,6 +409,7 @@ export default function App() {
           if (modeRef.current === 'aac-check') log(isAacCodec(audioCodec) ? 'AAC CHECK · AAC audio track detected' : 'AAC CHECK · source audio is ' + audioCodec, isAacCodec(audioCodec) ? 'info' : 'warn');
         });
         player.on(mpegts.Events.STATISTICS_INFO, info => {
+          if (currentGeneration !== generation.current) return;
           setMetrics(previous => ({
             ...previous,
             networkSpeed: Number.isFinite(info.speed) ? info.speed.toFixed(0) + ' KB/s' : previous.networkSpeed,
@@ -415,6 +443,16 @@ export default function App() {
     waitingSince.current = 0;
     lastProgressAt.current = Date.now();
     if (videoRef.current) lastTimePosition.current = videoRef.current.currentTime;
+    if (recoveryStableTimer.current) clearTimeout(recoveryStableTimer.current);
+    const stableVideo = videoRef.current;
+    const stableStart = stableVideo?.currentTime || 0;
+    recoveryStableTimer.current = setTimeout(() => {
+      recoveryStableTimer.current = null;
+      if (!manualStop.current && stableVideo && !stableVideo.paused && stableVideo.currentTime >= stableStart + 15) {
+        recoveryAttempts.current = 0;
+        log('RECOVERY WINDOW RESET · playback advanced continuously for 30s; retry budget restored');
+      }
+    }, 30000);
     const elapsed = ((performance.now() - startedAt.current) / 1000).toFixed(2);
     if (!firstFrameRecorded.current) {
       firstFrameRecorded.current = true;
@@ -445,7 +483,7 @@ export default function App() {
     const message = 'HTMLMediaError code=' + video.error.code + ' · ' + (video.error.message || 'No browser detail');
     setStatus(message);
     log(message, 'error');
-    scheduleRecovery('HTML media error: ' + message, 1500);
+    scheduleRecovery('HTML media error: ' + message);
   }
 
   async function copyReport() {
@@ -477,7 +515,7 @@ export default function App() {
       'MPEG-TS supported: ' + mpegts.isSupported(),
       'HLS.js supported: ' + Hls.isSupported(),
       'AAC playback capability: ' + (video?.canPlayType('audio/aac') || 'unknown'),
-      'Auto recovery: up to 6 bounded attempts per manual play; triggered by sustained lack of playback progress, not a brief WAITING event. P2P disabled.',
+      'Auto recovery: up to 6 bounded attempts; retry budget resets after 30 seconds of advancing playback. Stale player errors are ignored. P2P disabled.',
       'Video element: readyState=' + (video?.readyState ?? '—') + ', networkState=' + (video?.networkState ?? '—'),
       '',
       'EVENT LOG (newest first)',
