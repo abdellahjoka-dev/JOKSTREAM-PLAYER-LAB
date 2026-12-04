@@ -407,7 +407,7 @@ export default function App() {
             aacCheck: modeRef.current === 'aac-transcode' ? (isAacCodec(audioCodec) ? 'AAC track detected · decode pending' : 'AAC track not detected · ' + audioCodec) : previous.aacCheck,
             resolution: info.width && info.height ? info.width + ' × ' + info.height : previous.resolution }));
           log('MEDIA INFO · video=' + videoCodec + ' · audio=' + audioCodec);
-          if (modeRef.current === 'aac-check') log(isAacCodec(audioCodec) ? 'AAC TRANSCODE · AAC output track detected' : 'AAC TRANSCODE · output audio is ' + audioCodec, isAacCodec(audioCodec) ? 'info' : 'warn');
+          if (modeRef.current === 'aac-transcode') log(isAacCodec(audioCodec) ? 'AAC TRANSCODE · AAC output track detected' : 'AAC TRANSCODE · output audio is ' + audioCodec, isAacCodec(audioCodec) ? 'info' : 'warn');
         });
         player.on(mpegts.Events.STATISTICS_INFO, info => {
           if (currentGeneration !== generation.current) return;
@@ -464,7 +464,7 @@ export default function App() {
       firstFrameRecorded.current = true;
       setMetrics(previous => ({ ...previous, firstFrame: elapsed + ' s' }));
       log('PLAYING · first frame in ' + elapsed + ' s');
-      if (modeRef.current === 'aac-check') log('AAC TRANSCODE · player accepted the transcoded stream');
+      if (modeRef.current === 'aac-transcode') log('AAC TRANSCODE · player accepted the transcoded stream');
     }
     setStatus('PLAYING · ' + (selectedRef.current?.name || 'Live channel'));
     updateVideoMetrics();
