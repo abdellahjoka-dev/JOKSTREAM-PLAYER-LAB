@@ -435,6 +435,11 @@ export default function App() {
   }
 
   function onPlaying() {
+    if (recoveryTimer.current) {
+      clearTimeout(recoveryTimer.current);
+      recoveryTimer.current = null;
+      log('PENDING RECOVERY CANCELLED · playback resumed before the retry was needed');
+    }
     if (waitingSince.current) {
       const waitedMs = Math.max(0, Date.now() - waitingSince.current);
       setSession(previous => ({ ...previous, bufferingSeconds: Number(((previous.bufferingSeconds || 0) + waitedMs / 1000).toFixed(1)) }));
