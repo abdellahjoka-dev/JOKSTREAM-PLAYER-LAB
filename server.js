@@ -235,10 +235,25 @@ async function streamAac(req, res, id, ext) {
   let ffmpeg;
   let finished = false;
   let counted = false;
+  let outputBytes = 0;
+  let stderrText = '';
+  let responseStarted = false;
+  let startupTimer;
+  const transcodeStartedAt = Date.now();
   const finish = () => {
     if (finished) return;
     finished = true;
+    if (startupTimer) clearTimeout(startupTimer);
     if (counted) activeAacTranscodes = Math.max(0, activeAacTranscodes - 1);
+  };
+  const failBeforeOutput = (status, error, detail = '') => {
+    finish();
+    controller.abort();
+    input?.destroy();
+    try { ffmpeg?.kill('SIGKILL'); } catch {}
+    console.error('AAC_TRANSCODE_FAILED:', JSON.stringify({ channel: id, status, error, detail: (detail || stderrText).slice(-1200) }));
+    if (!res.headersSent && !res.destroyed) send(res, status, { error, detail: (detail || stderrText).slice(-1200) });
+    else if (!res.destroyed) res.destroy(new Error(error));
   };
 
   try {
@@ -254,53 +269,99 @@ async function streamAac(req, res, id, ext) {
     }
 
     ffmpeg = spawn(ffmpegPath, [
-      '-hide_banner', '-loglevel', 'error',
-      '-fflags', '+genpts',
+      '-hide_banner', '-loglevel', 'warning',
+      '-analyzeduration', '5000000', '-probesize', '5000000',
+      '-fflags', '+genpts+discardcorrupt',
       '-i', 'pipe:0',
       '-map', '0:v:0?', '-map', '0:a:0?',
       '-c:v', 'copy',
-      '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-ar', '48000',
-      '-mpegts_flags', '+resend_headers',
-      '-muxdelay', '0', '-muxpreload', '0',
+      '-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '128k', '-ac', '2', '-ar', '48000',
+      '-max_interleave_delta', '0',
+      '-mpegts_flags', '+resend_headers+initial_discontinuity',
+      '-muxdelay', '0', '-muxpreload', '0', '-flush_packets', '1',
       '-f', 'mpegts', 'pipe:1'
     ], { stdio: ['pipe', 'pipe', 'pipe'] });
     activeAacTranscodes += 1;
     counted = true;
 
-    res.writeHead(200, {
-      'content-type': 'video/mp2t',
-      'cache-control': 'no-store',
-      'x-jokstream-audio': 'aac-transcoded'
-    });
-
     input = Readable.fromWeb(upstream.body);
     input.on('error', error => {
-      if (!finished) {
+      if (!finished && !res.destroyed) {
+        console.error('AAC_TRANSCODE_INPUT_ERROR:', error.message);
+        if (!responseStarted) failBeforeOutput(502, 'Tuliprox AAC input stream failed', error.message);
+        else res.destroy(error);
+      }
+    });
+    ffmpeg.stdin.on('error', error => {
+      if (!finished) console.warn('AAC_TRANSCODE_STDIN:', error.message);
+    });
+    ffmpeg.stderr.on('data', chunk => {
+      stderrText = (stderrText + String(chunk || '')).slice(-4000);
+      const message = String(chunk || '').trim();
+      if (message) console.warn('AAC_TRANSCODE_FFMPEG:', message.slice(0, 500));
+    });
+    ffmpeg.on('error', error => {
+      if (!responseStarted) failBeforeOutput(502, 'AAC transcoder failed to start', error.message);
+      else {
         finish();
         if (!res.destroyed) res.destroy(error);
       }
     });
-    ffmpeg.stdin.on('error', () => {}); // Upstream may close before FFmpeg.
-    ffmpeg.stdout.pipe(res);
-    input.pipe(ffmpeg.stdin);
-
-    ffmpeg.stderr.on('data', chunk => {
-      const message = String(chunk || '').trim();
-      if (message) console.warn('AAC_TRANSCODE_FFMPEG:', message.slice(0, 240));
-    });
-    ffmpeg.on('error', error => {
-      finish();
-      if (!res.headersSent && !res.destroyed) send(res, 502, { error: 'AAC transcoder failed to start', detail: error.message });
-      else if (!res.destroyed) res.destroy(error);
-    });
     ffmpeg.on('close', (code, signal) => {
-      finish();
-      if (!res.destroyed && !res.writableEnded) {
-        if (code === 0) res.end();
-        else if (!res.headersSent) send(res, 502, { error: 'AAC transcoder exited', code, signal });
-        else res.destroy(new Error('AAC transcoder exited with code ' + code));
+      if (!responseStarted) {
+        failBeforeOutput(502, 'AAC transcoder produced no playable output', 'exit=' + code + ' signal=' + signal + ' · ' + stderrText);
+      } else {
+        finish();
+        console.log('AAC_TRANSCODE_ENDED:', JSON.stringify({ channel: id, code, signal, outputBytes, durationMs: Date.now() - transcodeStartedAt }));
+        if (!res.destroyed && !res.writableEnded) {
+          if (code === 0) res.end();
+          else res.destroy(new Error('AAC transcoder exited with code ' + code));
+        }
       }
     });
+
+    // Do not tell the browser this is a valid MPEG-TS stream until FFmpeg
+    // has actually emitted its first transport-stream bytes.
+    const firstChunk = await new Promise((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(startupTimer);
+        ffmpeg.stdout.off('data', onData);
+        ffmpeg.off('error', onError);
+        ffmpeg.off('close', onClose);
+      };
+      const settle = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        fn(value);
+      };
+      const onData = chunk => settle(resolve, chunk);
+      const onError = error => settle(reject, error);
+      const onClose = (code, signal) => settle(reject, new Error('FFmpeg exited before first output · code=' + code + ' signal=' + signal + ' · ' + stderrText));
+      startupTimer = setTimeout(() => settle(reject, new Error('FFmpeg produced no output within 18 seconds · ' + stderrText)), 18000);
+      ffmpeg.stdout.once('data', onData);
+      ffmpeg.once('error', onError);
+      ffmpeg.once('close', onClose);
+      input.pipe(ffmpeg.stdin);
+    }).catch(error => {
+      failBeforeOutput(502, 'AAC conversion did not produce a valid stream', error.message);
+      return null;
+    });
+    if (!firstChunk || res.destroyed || finished) return;
+
+    responseStarted = true;
+    res.writeHead(200, {
+      'content-type': 'video/mp2t',
+      'cache-control': 'no-store',
+      'x-jokstream-audio': 'aac-transcoded',
+      'x-jokstream-audio-codec': 'aac'
+    });
+    outputBytes += firstChunk.length;
+    res.write(firstChunk);
+    ffmpeg.stdout.on('data', chunk => { outputBytes += chunk.length; });
+    ffmpeg.stdout.pipe(res);
+
     res.on('close', () => {
       if (!res.writableEnded) {
         controller.abort();
@@ -311,13 +372,9 @@ async function streamAac(req, res, id, ext) {
     });
     res.on('finish', finish);
   } catch (error) {
-    finish();
-    if (error?.name === 'AbortError' && res.destroyed) return;
-    if (!res.headersSent) send(res, 502, { error: 'AAC stream proxy failed', detail: error.message });
-    else if (!res.destroyed) res.destroy(error);
+    failBeforeOutput(502, 'AAC stream proxy failed', error?.message || String(error));
   }
 }
-
 const mime = { '.js':'text/javascript; charset=utf-8', '.css':'text/css; charset=utf-8', '.html':'text/html; charset=utf-8', '.svg':'image/svg+xml', '.png':'image/png', '.ico':'image/x-icon', '.woff2':'font/woff2' };
 
 const server = http.createServer(async (req, res) => {
@@ -410,7 +467,7 @@ const server = http.createServer(async (req, res) => {
         }))
       },
       liveStreamBytesCached: false,
-      aacTranscoder: { available: Boolean(ffmpegPath), active: activeAacTranscodes, limit: MAX_AAC_TRANSCODES },
+      aacTranscoder: { available: Boolean(ffmpegPath), active: activeAacTranscodes, limit: MAX_AAC_TRANSCODES, mode: 'video-copy+audio-aac', startupValidation: true },
       p2pEnabled: false
     });
   }
