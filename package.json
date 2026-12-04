@@ -15,7 +15,8 @@
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "mpegts.js": "^1.7.3",
-    "hls.js": "^1.6.15"
+    "hls.js": "^1.6.15",
+    "ffmpeg-static": "^5.2.0"
   },
   "devDependencies": {}
 }
