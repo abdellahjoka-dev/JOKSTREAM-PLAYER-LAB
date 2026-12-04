@@ -313,7 +313,8 @@ export default function App() {
     setBusy(true);
     startedAt.current = performance.now();
     const ext = extensionOf(channel, requestedMode === 'hls' ? 'm3u8' : '');
-    const sourcePath = '/stream/' + encodeURIComponent(String(channel.stream_id)) + '.' + ext;
+    const sourcePrefix = requestedMode === 'aac-transcode' ? '/stream-aac/' : '/stream/';
+    const sourcePath = sourcePrefix + encodeURIComponent(String(channel.stream_id)) + '.' + ext;
     // mpegts.js may fetch from its dedicated Web Worker, where a root-relative
     // URL has no base. Resolve it in the page before passing it to either engine.
     const source = new URL(sourcePath, window.location.origin).href;
@@ -403,10 +404,10 @@ export default function App() {
           const videoCodec = info.videoCodec || 'Unknown';
           const audioCodec = info.audioCodec || 'Unknown';
           setMetrics(previous => ({ ...previous, videoCodec, audioCodec,
-            aacCheck: modeRef.current === 'aac-check' ? (isAacCodec(audioCodec) ? 'AAC track detected · decode pending' : 'AAC track not detected · ' + audioCodec) : previous.aacCheck,
+            aacCheck: modeRef.current === 'aac-transcode' ? (isAacCodec(audioCodec) ? 'AAC track detected · decode pending' : 'AAC track not detected · ' + audioCodec) : previous.aacCheck,
             resolution: info.width && info.height ? info.width + ' × ' + info.height : previous.resolution }));
           log('MEDIA INFO · video=' + videoCodec + ' · audio=' + audioCodec);
-          if (modeRef.current === 'aac-check') log(isAacCodec(audioCodec) ? 'AAC CHECK · AAC audio track detected' : 'AAC CHECK · source audio is ' + audioCodec, isAacCodec(audioCodec) ? 'info' : 'warn');
+          if (modeRef.current === 'aac-check') log(isAacCodec(audioCodec) ? 'AAC TRANSCODE · AAC output track detected' : 'AAC TRANSCODE · output audio is ' + audioCodec, isAacCodec(audioCodec) ? 'info' : 'warn');
         });
         player.on(mpegts.Events.STATISTICS_INFO, info => {
           if (currentGeneration !== generation.current) return;
@@ -463,7 +464,7 @@ export default function App() {
       firstFrameRecorded.current = true;
       setMetrics(previous => ({ ...previous, firstFrame: elapsed + ' s' }));
       log('PLAYING · first frame in ' + elapsed + ' s');
-      if (modeRef.current === 'aac-check') log('AAC CHECK · media element entered PLAYING; browser accepted the current audio/video stream');
+      if (modeRef.current === 'aac-check') log('AAC TRANSCODE · player accepted the transcoded stream');
     }
     setStatus('PLAYING · ' + (selectedRef.current?.name || 'Live channel'));
     updateVideoMetrics();
@@ -574,11 +575,11 @@ export default function App() {
       <div className="lab-actions">
         <button disabled={!selected || busy} onClick={() => play(selected, 'mpegts')}>▶ Test MPEG-TS</button>
         <button className="hls-button" disabled={!selected || busy} onClick={() => play(selected, 'hls')}>Test HLS</button>
-        <button className="aac-button" disabled={!selected || busy} onClick={() => play(selected, 'aac-check')}>♫ AAC Audio Check</button>
+        <button className="aac-button" disabled={!selected || busy} onClick={() => play(selected, 'aac-transcode')}>♫ AAC Audio Transcode</button>
         <button className="stop-button" onClick={() => { stop(); recoveryAttempts.current = 0; setMode('idle'); modeRef.current = 'idle'; setStatus('Playback stopped'); log('PLAYBACK STOPPED'); }}>Stop</button>
         <button className="report-button" onClick={copyReport}>Copy All Report</button>
       </div>
-      <p className="lab-hint">MPEG-TS uses the channel's declared container extension, falling back to .ts. HLS explicitly requests .m3u8. AAC Audio Check inspects the audio track reported by the source; it does not transcode or modify the provider stream.</p>
+      <p className="lab-hint">MPEG-TS uses the channel's declared container extension, falling back to .ts. HLS explicitly requests .m3u8. AAC Audio Transcode uses the isolated Player Lab FFmpeg relay: video is copied, audio is converted to AAC in real time. Original MPEG-TS and HLS tests remain unchanged.</p>
     </section>
 
     <section className="lab-grid">
