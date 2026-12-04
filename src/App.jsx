@@ -382,7 +382,7 @@ export default function App() {
           { type: 'mpegts', isLive: true, url: source },
           {
             enableWorker: true, enableStashBuffer: true,
-            stashInitialSize: weakNetwork ? 768 * 1024 : 384 * 1024,
+            stashInitialSize: weakNetwork ? 384 * 1024 : 192 * 1024,
             lazyLoad: false, liveBufferLatencyChasing: true,
             liveBufferLatencyMaxLatency: weakNetwork ? 24 : 12,
             liveBufferLatencyMinRemain: weakNetwork ? 8 : 3,
@@ -505,7 +505,7 @@ export default function App() {
       'JOKSTREAM PLAYER LAB · DIAGNOSTIC REPORT',
       'Generated: ' + new Date().toISOString(),
       'Catalogue: ' + channels.length + ' channels · ' + categories.length + ' categories',
-      'Upstream: Tuliprox 3.3.216 · latest import: 76,778 channels / 213 groups / 0 input errors · output target success (deployment log)',
+      'Upstream: Tuliprox 3.3.216 · catalogue is served from Cloudflare D1; verify current import status in Tuliprox before production promotion.',
       'Roadmap: Phase 4 catalogue caching/request coalescing · Phase 5 distribution and scaling · Phase 6 optional P2P and stress testing',
       'Catalogue cache: IndexedDB local snapshot with background refresh; duplicate in-flight GETs coalesced in the browser; server-side upstream cache enabled.',
       'Server catalogue diagnostics: ' + serverDiagnostics,
@@ -546,10 +546,10 @@ export default function App() {
     </header>
 
     <section className="lab-card progress-card">
-      <div className="lab-section-title"><div><small>TEST ROADMAP · 6 PHASES</small><h2>Verified progress</h2></div><b>PHASE 4 / 6</b></div>
+      <div className="lab-section-title"><div><small>TEST ROADMAP · 6 PHASES</small><h2>Verified progress</h2></div><b>PHASE 4 · VALIDATION</b></div>
       <div className="verified-summary">
         <div><strong>PASS · Tuliprox and catalogue foundation</strong><span>Latest import reported 76,778 channels · 213 groups · 0 input errors.</span></div>
-        <div><strong>PASS · Stream proxy stability fix</strong><span>Premature upstream cancellation removed; the latest Render deployment is live.</span></div>
+        <div><strong>TESTING · Stream proxy and channel reliability</strong><span>One long-running channel test passed earlier; intermittent stalls and upstream HTTP 400 responses still need channel-by-channel validation.</span></div>
         <div><strong>PASS · Player URL compatibility</strong><span>Stream URLs are resolved against the lab origin for MPEG-TS worker playback.</span></div>
         <div className="pending-summary"><strong>INTEGRATED ENGINE · TESTING</strong><span>Playback diagnostics, bounded recovery, network monitoring and catalogue caching now share one controlled playback path.</span></div>
       </div>
