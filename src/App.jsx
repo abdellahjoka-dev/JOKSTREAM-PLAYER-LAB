@@ -409,7 +409,6 @@ export default function App() {
   function onPlaying() {
     if (waitingSince.current) {
       const waitedMs = Math.max(0, Date.now() - waitingSince.current);
-      totalWaitingMs.current = (totalWaitingMs.current || 0) + waitedMs;
       setSession(previous => ({ ...previous, bufferingSeconds: Number(((previous.bufferingSeconds || 0) + waitedMs / 1000).toFixed(1)) }));
       log('BUFFER RECOVERED · waited ' + (waitedMs / 1000).toFixed(1) + 's · playback advanced again', waitedMs >= 5000 ? 'warn' : 'info');
     }
