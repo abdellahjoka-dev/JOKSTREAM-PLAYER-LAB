@@ -23,6 +23,14 @@ function xtreamUrl(action) {
   u.searchParams.set('action', action);
   return u;
 }
+const streamTelemetry = {
+  activeStreams: 0,
+  requests: 0,
+  totalBytes: 0,
+  currentKBps: 0,
+  lastSampleAt: null,
+  lastStatus: null
+};
 const catalogCache = new Map();
 const catalogInflight = new Map();
 const catalogStats = {
@@ -130,13 +138,46 @@ async function stream(req, res, id, ext) {
     // it does not mean the streaming response has been closed by the viewer.
     // Abort upstream only when the downstream response is actually abandoned.
     bodyStream = Readable.fromWeb(upstream.body);
+    streamTelemetry.requests += 1;
+    streamTelemetry.activeStreams += 1;
+    streamTelemetry.lastStatus = upstream.status;
+    let streamFinished = false;
+    let sampleBytes = 0;
+    let sampleStartedAt = Date.now();
+    const finishStream = status => {
+      if (streamFinished) return;
+      streamFinished = true;
+      streamTelemetry.activeStreams = Math.max(0, streamTelemetry.activeStreams - 1);
+      streamTelemetry.currentKBps = 0;
+      streamTelemetry.lastStatus = status;
+    };
+    bodyStream.on('data', chunk => {
+      const size = Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(chunk);
+      streamTelemetry.totalBytes += size;
+      sampleBytes += size;
+      const stamp = Date.now();
+      const elapsed = stamp - sampleStartedAt;
+      if (elapsed >= 1000) {
+        streamTelemetry.currentKBps = sampleBytes / 1024 / (elapsed / 1000);
+        streamTelemetry.lastSampleAt = new Date(stamp).toISOString();
+        sampleBytes = 0;
+        sampleStartedAt = stamp;
+      }
+    });
+    bodyStream.on('end', () => finishStream('upstream-ended'));
+    res.on('finish', () => finishStream('complete'));
     res.on('close', () => {
       if (!res.writableEnded) {
         controller.abort();
         bodyStream?.destroy();
+        finishStream('client-disconnected');
+      } else {
+        finishStream('complete');
       }
     });
     bodyStream.on('error', error => {
+      finishStream('stream-error');
+
       if (!res.destroyed) {
         if (!res.headersSent) send(res, 502, { error: 'Tuliprox stream body failed', detail: error.message });
         else res.destroy(error);
@@ -170,7 +211,17 @@ const server = http.createServer(async (req, res) => {
         inFlight: catalogInflight.has(action)
       };
     }
-    return send(res, 200, { service: 'JOKSTREAM PLAYER LAB', catalogueCache: cache, liveStreamBytesCached: false, p2pEnabled: false });
+    const sampleFresh = streamTelemetry.lastSampleAt && Date.now() - Date.parse(streamTelemetry.lastSampleAt) < 5000;
+    return send(res, 200, {
+      service: 'JOKSTREAM PLAYER LAB',
+      catalogueCache: cache,
+      streamTelemetry: {
+        ...streamTelemetry,
+        currentKBps: sampleFresh ? Number(streamTelemetry.currentKBps.toFixed(1)) : 0
+      },
+      liveStreamBytesCached: false,
+      p2pEnabled: false
+    });
   }
   const match = url.pathname.match(/^\/stream\/([0-9]+)\.([a-zA-Z0-9]{2,8})$/);
   if (match) return stream(req, res, match[1], match[2].toLowerCase());
