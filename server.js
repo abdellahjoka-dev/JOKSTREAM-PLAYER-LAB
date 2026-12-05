@@ -414,7 +414,7 @@ async function diagnoseStream(id) {
   return {
     checkedAt: new Date().toISOString(),
     channelId: id,
-    activePlaybackPath: EDGE_CATALOG_SOURCE ? 'browser → same-origin Render → Cloudflare Worker → Tuliprox' : 'browser → same-origin Render → Tuliprox',
+    activePlaybackPath: EDGE_STREAM_PROXY ? 'browser → same-origin Render → Cloudflare Worker with direct Tuliprox fallback' : 'browser → same-origin Render → Tuliprox',
     browserCorsAppliesToStreamHop: false,
     note: 'The browser requests the same-origin Render /stream route. Render then fetches the Worker/Tuliprox server-to-server, where browser CORS enforcement does not apply.',
     comparison,
@@ -789,7 +789,7 @@ const server = http.createServer(async (req, res) => {
       const result = await diagnoseStream(streamDiagnosticMatch[1]);
       return send(res, 200, result);
     } catch (error) {
-      return send(res, 503, { error: 'stream_diagnostic_unavailable', detail: String(error?.message || error).slice(0, 240) });
+      return send(res, 503, { error: 'stream_diagnostic_unavailable', detail: safeText(error?.message || error, 240) });
     }
   }
   if (url.pathname === '/api/live/categories') return catalog(res, 'get_live_categories');
