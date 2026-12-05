@@ -182,6 +182,47 @@ async function fetchCatalogWhenReady(action) {
   }
   throw lastError || new Error('Tuliprox catalogue did not become ready');
 }
+async function getCatalogData(action) {
+  if (EDGE_CATALOG_SOURCE) return edgeCatalog(action);
+  if (!credentialsReady()) throw Object.assign(new Error('Tuliprox output credentials are not configured'), { status: 503 });
+  const ttl = action === 'get_live_categories' ? 15 * 60 * 1000 : 5 * 60 * 1000;
+  const cached = catalogCache.get(action);
+  if (cached && Date.now() - cached.savedAt < ttl) { catalogStats[action].hit += 1; return cached.data; }
+  if (catalogInflight.has(action)) { catalogStats[action].coalesced += 1; return catalogInflight.get(action); }
+  catalogStats[action].miss += 1;
+  const request = fetchCatalogWhenReady(action).then(data => { catalogCache.set(action, { data, savedAt: Date.now() }); return data; });
+  catalogInflight.set(action, request);
+  try { return await request; }
+  catch (error) {
+    if (cached?.data?.length) { catalogStats[action].stale += 1; return cached.data; }
+    throw error;
+  } finally { if (catalogInflight.get(action) === request) catalogInflight.delete(action); }
+}
+async function catalogPage(res, url) {
+  try {
+    const page = Math.max(1, Number(url.searchParams.get('page') || 1));
+    const limit = Math.max(50, Math.min(500, Number(url.searchParams.get('limit') || 500)));
+    const [streams, categories] = await Promise.all([
+      getCatalogData('get_live_streams'),
+      getCatalogData('get_live_categories')
+    ]);
+    const categoryMap = new Map(categories.map(row => [String(row.category_id ?? row.categoryId ?? ''), row.category_name || row.name || 'Other']));
+    const start = (page - 1) * limit;
+    const items = streams.slice(start, start + limit).map(row => ({
+      ...row,
+      category_name: row.category_name || row.categoryName || categoryMap.get(String(row.category_id ?? row.categoryId ?? '')) || 'Other'
+    }));
+    return send(res, 200, {
+      ok: true, page, limit, total: streams.length,
+      pages: Math.max(1, Math.ceil(streams.length / limit)),
+      items,
+      categories: page === 1 ? categories : [],
+      source: 'tuliprox-direct'
+    });
+  } catch (error) {
+    return send(res, error?.status || 502, { ok: false, error: 'live_catalog_unavailable', detail: safeText(error?.message || error, 300) });
+  }
+}
 async function catalog(res, action) {
   if (EDGE_CATALOG_SOURCE) {
     try {
@@ -490,7 +531,7 @@ async function startHlsSession(id, ext) {
     '-map', '0:v:0?', '-map', '0:a:0?',
     '-c:v', process.env.HLS_VIDEO_CODEC === 'libx264' ? 'libx264' : 'copy',
     ...(process.env.HLS_VIDEO_CODEC === 'libx264' ? ['-preset','veryfast','-tune','zerolatency','-profile:v','baseline','-level','3.1','-pix_fmt','yuv420p','-crf','25'] : []),
-    '-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '128k', '-ac', '2', '-ar', '48000',
+    '-c:a', process.env.HLS_AUDIO_CODEC === 'aac' ? 'aac' : 'copy', ...(process.env.HLS_AUDIO_CODEC === 'aac' ? ['-profile:a','aac_low','-b:a','128k','-ac','2','-ar','48000'] : []),
     '-max_interleave_delta', '0', '-f', 'hls', '-hls_time', String(HLS_SEGMENT_SECONDS),
     '-hls_list_size', '8', '-hls_flags', 'delete_segments+append_list+omit_endlist+independent_segments',
     '-hls_segment_filename', path.join(dir, 'seg-%06d.ts'), playlistPath
@@ -731,7 +772,7 @@ const mime = { '.js':'text/javascript; charset=utf-8', '.css':'text/css; charset
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   if (url.pathname === '/health' || url.pathname === '/healthcheck') {
-    return send(res, 200, { service: 'JOKSTREAM LIVE', status: 'ok', providerConfigured: credentialsReady(), catalogueSource: 'tuliprox-direct', streamProxy: EDGE_STREAM_PROXY ? 'cloudflare-with-direct-fallback' : 'direct' });
+    return send(res, 200, { service: 'ZEST LIVE', status: 'ok', providerConfigured: credentialsReady(), catalogueSource: 'tuliprox-direct', streamProxy: EDGE_STREAM_PROXY ? 'cloudflare-with-direct-fallback' : 'direct' });
   }
   const ticketMatch = url.pathname.match(/^\/api\/stream-ticket\/([0-9]{1,12})$/);
   if (ticketMatch) {
@@ -816,6 +857,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 503, { error: 'stream_diagnostic_unavailable', detail: safeText(error?.message || error, 240) });
     }
   }
+  if (url.pathname === '/api/live/catalog') return catalogPage(res, url);
   if (url.pathname === '/api/live/categories') return catalog(res, 'get_live_categories');
   if (url.pathname === '/api/live/streams') return catalog(res, 'get_live_streams');
   if (url.pathname === '/api/diagnostics') {
@@ -866,7 +908,7 @@ const server = http.createServer(async (req, res) => {
   fs.readFile(file, (error, data) => {
     if (error) {
       fs.readFile(path.join(DIST, 'index.html'), (fallbackError, html) => {
-        if (fallbackError) return send(res, 503, 'JOKSTREAM LIVE build is not ready', 'text/plain');
+        if (fallbackError) return send(res, 503, 'ZEST LIVE build is not ready', 'text/plain');
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
         res.end(html);
       });
@@ -878,11 +920,24 @@ const server = http.createServer(async (req, res) => {
 });
 const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 });
 const viewerRooms = new Map();
+const chatRooms = new Map();
+const CHAT_TTL_MS = 24 * 60 * 60 * 1000;
+function chatRoom(channelId) {
+  if (!chatRooms.has(channelId)) chatRooms.set(channelId, []);
+  const room = chatRooms.get(channelId), cutoff = Date.now() - CHAT_TTL_MS;
+  const fresh = room.filter(message => Date.parse(message.createdAt) >= cutoff).slice(-100);
+  chatRooms.set(channelId, fresh);
+  return fresh;
+}
 function broadcastPresence(channelId) {
   const room = viewerRooms.get(channelId), count = room ? room.size : 0;
   if (!count) viewerRooms.delete(channelId);
   const payload = JSON.stringify({ type: 'presence', channelId, viewers: count });
   for (const client of room || []) if (client.readyState === WebSocket.OPEN) client.send(payload);
+}
+function broadcastChat(channelId, message) {
+  const payload = JSON.stringify({ type: 'chat', message });
+  for (const client of viewerRooms.get(channelId) || []) if (client.readyState === WebSocket.OPEN) client.send(payload);
 }
 server.on('upgrade', (req, socket, head) => {
   const url = new URL(req.url, 'http://localhost'), channelId = url.searchParams.get('channel') || '';
@@ -891,15 +946,32 @@ server.on('upgrade', (req, socket, head) => {
 });
 wss.on('connection', (client, req, channelId) => {
   client.channelId = channelId;
+  client.lastChatAt = 0;
   if (!viewerRooms.has(channelId)) viewerRooms.set(channelId, new Set());
   viewerRooms.get(channelId).add(client);
-  client.send(JSON.stringify({ type: 'presence', channelId, viewers: viewerRooms.get(channelId).size }));
+  client.send(JSON.stringify({ type: 'history', messages: chatRoom(channelId) }));
   broadcastPresence(channelId);
-  client.on('message', raw => { if (String(raw).length <= 128 && String(raw) === 'ping') client.send(JSON.stringify({ type: 'pong', at: Date.now() })); });
+  client.on('message', raw => {
+    const text = String(raw);
+    if (text === 'ping') { client.send(JSON.stringify({ type: 'pong', at: Date.now() })); return; }
+    if (text.length > 1200) { client.send(JSON.stringify({ type: 'error', message: 'Message is too long.' })); return; }
+    let input;
+    try { input = JSON.parse(text); } catch { return; }
+    if (input?.type !== 'chat') return;
+    const nickname = String(input.nickname || '').replace(/[<>\\r\\n]/g, '').trim().slice(0, 24);
+    const body = String(input.body || '').replace(/[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F]/g, '').trim().slice(0, 400);
+    if (nickname.length < 2 || !body) { client.send(JSON.stringify({ type: 'error', message: 'Enter a nickname and a message.' })); return; }
+    if (Date.now() - client.lastChatAt < 1200) { client.send(JSON.stringify({ type: 'error', message: 'Please wait before sending another message.' })); return; }
+    client.lastChatAt = Date.now();
+    const message = { id: randomBytes(8).toString('hex'), nickname, body, createdAt: new Date().toISOString() };
+    const history = chatRoom(channelId); history.push(message);
+    chatRooms.set(channelId, history.slice(-100));
+    broadcastChat(channelId, message);
+  });
   client.on('close', () => { const room = viewerRooms.get(channelId); room?.delete(client); broadcastPresence(channelId); });
 });
 server.listen(PORT, '0.0.0.0', () => {
-  console.log('JOKSTREAM LIVE listening on ' + PORT);
+  console.log('ZEST LIVE listening on ' + PORT);
   console.log('Tuliprox provider configured: ' + credentialsReady());
   console.log('FFmpeg available: ' + fs.existsSync(FFMPEG_BIN));
   console.log('Stream proxy: ' + (EDGE_STREAM_PROXY ? 'Cloudflare with direct fallback' : 'direct Tuliprox'));
