@@ -3,7 +3,7 @@ import './LivePlayer.css';
 const isAppleMobile=/iPhone|iPad|iPod/i.test(navigator.userAgent);
 export default function LivePlayer({channel,p2pEnabled=false,p2pUpload=false,onStatus}){
  const videoRef=useRef(null),telemetryClientId=useRef((globalThis.crypto?.randomUUID?.()||('zest-'+Math.random().toString(36).slice(2)+Date.now()))),[mode,setMode]=useState(()=>isAppleMobile?'hls-aac':'mpegts'),[status,setStatus]=useState('Preparing stream…'),[attempt,setAttempt]=useState(0),[p2pPeers,setP2pPeers]=useState(0),[bytes,setBytes]=useState({down:0,up:0});
- useEffect(()=>{setMode(p2pEnabled?'hls-aac':isAppleMobile?'hls-aac':'mpegts');},[channel?.id,p2pEnabled]);
+ useEffect(()=>{setMode(isAppleMobile?'hls-aac':'mpegts');},[channel?.id]);
  useEffect(()=>{
   const video=videoRef.current;if(!video||!channel?.id)return undefined;let disposed=false,engine=null;
   const report=message=>{if(disposed)return;setStatus(message);onStatus?.(message);};
@@ -52,5 +52,6 @@ export default function LivePlayer({channel,p2pEnabled=false,p2pUpload=false,onS
   };
   report();const timer=setInterval(report,5000);return()=>clearInterval(timer);
  },[channel?.id,mode,status,p2pEnabled,p2pPeers,bytes.down,bytes.up]);
- return <div className="jok-live-player zest-live-player"><video ref={videoRef} controls playsInline preload="none"/><div className="jok-live-player-actions"><span role="status">{status}</span><div className="zest-player-action-buttons"><button type="button" onClick={()=>setMode(v=>v==='mpegts'?'hls-aac':'mpegts')}>{mode==='mpegts'?'Use HLS':'Use MPEG-TS'}</button><button type="button" onClick={()=>setAttempt(v=>v+1)}>↻ Retry</button></div></div>{p2pEnabled&&mode==='hls-aac'&&<div className="zest-p2p-stats">P2P peers {p2pPeers} · received {(bytes.down/1048576).toFixed(2)} MB · shared {(bytes.up/1048576).toFixed(2)} MB</div>}</div>;
+ if(!channel?.id) return <div className="jok-live-player zest-live-player zest-player-idle"><video ref={videoRef} playsInline preload="none"/><div className="zest-idle-overlay"><Radio size={42}/><strong>ZEST LIVE</strong><span>Select a channel to start watching</span></div></div>;
+ return <div className="jok-live-player zest-live-player"><video ref={videoRef} controls playsInline preload="none"/><div className="jok-live-player-actions"><span role="status">{status}</span><div className="zest-player-action-buttons"><button type="button" onClick={()=>setMode(v=>v==='mpegts'?'hls-aac':'mpegts')}>{mode==='mpegts'?'Use HLS':'Use MPEG-TS'}</button><button type="button" onClick={()=>setAttempt(v=>v+1)}>↻ Retry</button></div></div></div>;
 }
