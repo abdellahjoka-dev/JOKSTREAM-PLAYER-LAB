@@ -573,7 +573,7 @@ const server = http.createServer(async (req, res) => {
     });
   }
 
-  const streamDiagnosticMatch = url.pathname.match(/^\\/api\\/stream-diagnostic\\/([0-9]{1,12})$/);
+  const streamDiagnosticMatch = url.pathname.match(/^\/api\/stream-diagnostic\/([0-9]{1,12})$/);
   if (streamDiagnosticMatch) {
     if (req.method !== 'GET') return send(res, 405, { error: 'method_not_allowed' });
     try {
