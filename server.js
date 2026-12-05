@@ -212,7 +212,7 @@ async function catalog(res, action) {
       res.setHeader('x-jokstream-catalog-cache', 'STALE');
       return send(res, 200, cached.data);
     }
-    return send(res, 502, { error: 'Tuliprox catalogue request failed', detail: error.message });
+    return send(res, 502, { error: 'Tuliprox catalogue request failed', detail: safeText(error.message) });
   } finally {
     if (catalogInflight.get(action) === request) catalogInflight.delete(action);
   }
@@ -279,6 +279,13 @@ async function stream(req, res, id, ext) {
   let bodyStream;
   try {
     const upstream = await fetchLiveStream(id, ext, headers, controller.signal);
+    if (!upstream.ok) {
+      let detail = '';
+      try { detail = safeText((await upstream.text()).slice(0, 800), 500); } catch {}
+      streamTelemetry.requests += 1;
+      streamTelemetry.lastStatus = upstream.status;
+      return send(res, upstream.status, { error: 'upstream_stream_rejected', detail });
+    }
     const responseHeaders = {};
     for (const key of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'cache-control', 'etag', 'last-modified']) {
       const value = upstream.headers.get(key);
@@ -582,7 +589,7 @@ async function streamAac(req, res, id, ext) {
     controller.abort();
     input?.destroy();
     try { ffmpeg?.kill('SIGKILL'); } catch {}
-    console.error('AAC_TRANSCODE_FAILED:', JSON.stringify({ channel: id, status, error, detail: (detail || stderrText).slice(-1200) }));
+    console.error('AAC_TRANSCODE_FAILED:', JSON.stringify({ channel: id, status, error, detail: safeText((detail || stderrText).slice(-1200), 1200) }));
     if (!res.headersSent && !res.destroyed) send(res, status, { error, detail: safeText((detail || stderrText).slice(-1200), 1200) });
     else if (!res.destroyed) res.destroy(new Error(error));
   };
