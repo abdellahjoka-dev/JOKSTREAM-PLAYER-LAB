@@ -413,6 +413,7 @@ export default function App() {
               p2p: {
                 core: {
                   swarmId: 'jokstream-live-hls-v1-' + String(channel.stream_id),
+                  segmentMemoryStorageLimit: 128,
                   announceTrackers: ['wss://tracker.novage.com.ua', 'wss://tracker.webtorrent.dev', 'wss://tracker.openwebtorrent.com'],
                   p2pMaxPeers: 4,
                   mainStream: { p2pMaxPeers: 4, simultaneousP2PDownloads: 2, simultaneousHttpDownloads: 2, isP2PUploadDisabled: uploadDisabled },
