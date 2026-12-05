@@ -57,7 +57,7 @@ const EDGE_CATALOG_SOURCE = process.env.JOKSTREAM_CATALOG_SOURCE === 'edge' && p
 const EDGE_STREAM_PROXY = process.env.JOKSTREAM_STREAM_SOURCE !== 'direct';
 const BACKUP_UPSTREAMS = String(process.env.TULIPROX_BACKUP_BASE_URL || '').split(',').map(value => value.trim().replace(/\/+$/, '')).filter(Boolean);
 const STREAM_SIGNING_SECRET = process.env.STREAM_SIGNING_SECRET || randomBytes(32).toString('hex');
-const STREAM_TICKET_TTL_SECONDS = 15 * 60;
+const STREAM_TICKET_TTL_SECONDS = 12 * 60 * 60;
 const MAX_HLS_SESSIONS = Math.max(1, Number(process.env.MAX_HLS_SESSIONS || 2));
 const HLS_SEGMENT_SECONDS = Math.max(2, Math.min(8, Number(process.env.HLS_SEGMENT_SECONDS || 4)));
 const HLS_SESSIONS = new Map();
