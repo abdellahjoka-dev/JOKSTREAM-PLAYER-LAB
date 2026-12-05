@@ -5,7 +5,7 @@ import { HlsJsP2PEngine } from 'p2p-media-loader-hlsjs';
 import './Lab.css';
 
 const EDGE = ''; // Same-origin proxy; gateway credentials stay server-side.
-const MAX_VISIBLE = 700;
+const PAGE_SIZE = 80;
 
 const apiInflight = new Map();
 async function api(path) {
@@ -95,6 +95,7 @@ export default function App() {
   const [categories, setCategories] = useState([]);
   const [selected, setSelected] = useState(null);
   const [category, setCategory] = useState('all');
+  const [channelPage, setChannelPage] = useState(1);
   const [search, setSearch] = useState('');
   const [mode, setMode] = useState('idle');
   const [status, setStatus] = useState('Connecting to Provider Gateway…');
@@ -306,6 +307,8 @@ export default function App() {
       (!term || [channel.name, channel.stream_id, channel.category_name].some(value => String(value || '').toLowerCase().includes(term)))
     );
   }, [channels, category, search]);
+  const pageCount = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
+  const pageChannels = useMemo(() => visible.slice((channelPage - 1) * PAGE_SIZE, channelPage * PAGE_SIZE), [visible, channelPage]);
 
   function updateVideoMetrics() {
     const video = videoRef.current;
@@ -688,14 +691,14 @@ export default function App() {
       <div className="lab-card">
         <div className="lab-section-title"><div><small>02 / LIVE CATALOGUE</small><h2>Channels</h2></div><b>{visible.length.toLocaleString()} / {channels.length.toLocaleString()}</b></div>
         <div className="gateway-filters">
-          <select value={category} onChange={event => setCategory(event.target.value)}>
+          <select value={category} onChange={event => { setCategory(event.target.value); setChannelPage(1); }}>
             <option value="all">All categories</option>
             {categories.map((item, index) => <option key={item.category_id ?? index} value={String(item.category_id)}>{item.category_name}</option>)}
           </select>
-          <input className="lab-search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search channels, IDs or categories…" />
+          <input className="lab-search" value={search} onChange={event => { setSearch(event.target.value); setChannelPage(1); }} placeholder="Search channels, IDs or categories…" />
         </div>
         <div className="lab-list">
-          {visible.slice(0, MAX_VISIBLE).map(channel => (
+          {pageChannels.map(channel => (
             <button key={channel.stream_id} className={'lab-channel ' + (selected?.stream_id === channel.stream_id ? 'chosen' : '')}
               onClick={() => { setSelected(channel); selectedRef.current = channel; setStatus('Selected · ' + channel.name + ' · choose a test mode'); log('CHANNEL SELECTED · ' + channel.stream_id); }}>
               <span><b>{channel.name}</b><small>{channel.category_name || 'Live'} · ID {channel.stream_id}</small></span>
@@ -703,7 +706,13 @@ export default function App() {
             </button>
           ))}
         </div>
-        {visible.length > MAX_VISIBLE && <p className="lab-hint">Showing the first {MAX_VISIBLE} matches. Use search and category filters to locate other channels.</p>}
+        <div className="channel-pagination">
+          <span>{visible.length.toLocaleString()} channels · page {channelPage} / {pageCount}</span>
+          <div>
+            <button disabled={channelPage <= 1} onClick={() => setChannelPage(page => Math.max(1, page - 1))}>Previous</button>
+            <button disabled={channelPage >= pageCount} onClick={() => setChannelPage(page => Math.min(pageCount, page + 1))}>Next</button>
+          </div>
+        </div>
       </div>
 
       <aside className="lab-card">
