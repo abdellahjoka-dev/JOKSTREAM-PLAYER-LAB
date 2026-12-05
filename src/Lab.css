@@ -83,3 +83,8 @@ button,input,select{font:inherit}
 .live-options input{accent-color:var(--gold);width:16px;height:16px}
 .live-options span{margin-left:auto;color:var(--gold);font-size:11px;font-weight:750}
 @media(max-width:760px){.live-intro{grid-template-columns:1fr}.live-options{align-items:flex-start;flex-direction:column}.live-options span{margin-left:0}}
+
+.channel-pagination{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 2px 2px;color:var(--muted);font-size:11px}
+.channel-pagination>div{display:flex;gap:7px}
+.channel-pagination button{background:#211b0d;color:#f5dc8c;border:1px solid #80651e;border-radius:8px;padding:7px 12px;font-weight:750;cursor:pointer}
+.channel-pagination button:disabled{opacity:.35;cursor:not-allowed}
