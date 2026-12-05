@@ -7,13 +7,13 @@ const isAppleMobile = /iPhone|iPad|iPod/i.test(navigator.userAgent);
 export default function LivePlayer({ channel, p2pEnabled = false, p2pUpload = false, onStatus }) {
   const videoRef = useRef(null);
   const telemetryClientId = useRef(globalThis.crypto?.randomUUID?.() || ('zest-' + Math.random().toString(36).slice(2) + Date.now()));
-  const [mode, setMode] = useState(() => isAppleMobile ? 'hls-aac' : 'mpegts');
+  const [mode, setMode] = useState('hls-aac');
   const [status, setStatus] = useState('Preparing stream…');
   const [attempt, setAttempt] = useState(0);
   const [p2pPeers, setP2pPeers] = useState(0);
   const [bytes, setBytes] = useState({ down: 0, up: 0 });
 
-  useEffect(() => { setMode(isAppleMobile ? 'hls-aac' : 'mpegts'); setAttempt(0); }, [channel?.id]);
+  useEffect(() => { setMode('hls-aac'); setAttempt(0); }, [channel?.id]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -45,8 +45,7 @@ export default function LivePlayer({ channel, p2pEnabled = false, p2pUpload = fa
       retryTimer = setTimeout(() => {
         retryTimer = null;
         if (disposed) return;
-        if (mode === 'mpegts' && recoveryCount >= 2) setMode('hls-aac');
-        else setAttempt(value => value + 1);
+        setAttempt(value => value + 1);
       }, wait);
     };
     const onVideoError = () => recover('Playback interrupted');
@@ -207,7 +206,6 @@ export default function LivePlayer({ channel, p2pEnabled = false, p2pUpload = fa
     <div className="jok-live-player-actions">
       <span role="status">{status}</span>
       <div className="zest-player-action-buttons">
-        <button type="button" onClick={() => setMode(value => value === 'mpegts' ? 'hls-aac' : 'mpegts')}>{mode === 'mpegts' ? 'Use HLS' : 'Use MPEG-TS'}</button>
         <button type="button" onClick={() => { setAttempt(value => value + 1); }}>↻ Retry now</button>
       </div>
     </div>
