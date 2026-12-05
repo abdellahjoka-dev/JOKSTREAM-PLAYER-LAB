@@ -223,6 +223,8 @@ export default function App() {
       if (recoveryTimer.current) clearTimeout(recoveryTimer.current);
       if (catalogRetryTimer.current) clearTimeout(catalogRetryTimer.current);
       if (recoveryStableTimer.current) clearTimeout(recoveryStableTimer.current);
+      try { wsRef.current?.close(); } catch {}
+      wsRef.current = null;
       try { engineRef.current?.destroy(); } catch {}
     };
   }, []);
