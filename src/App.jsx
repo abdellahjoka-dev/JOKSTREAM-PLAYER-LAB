@@ -461,12 +461,13 @@ export default function App() {
             if (data.fatal) {
               setSession(previous => ({ ...previous, errors: previous.errors + 1 }));
               setStatus('HLS error · ' + data.details + (data.response?.code ? ' · HTTP ' + data.response.code : ''));
-              scheduleRecovery('fatal HLS error: ' + data.details);
+              scheduleRecovery('fatal HLS error: ' + data.details + (data.response?.code ? ' HTTP ' + data.response.code : ''));
             }
           });
           hls.loadSource(source);
           hls.attachMedia(video);
         } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+          log('NATIVE HLS · browser playback selected; P2P is not available in this native path, HTTP remains active');
           video.src = source;
         } else {
           throw new Error('HLS is not supported by this browser');
