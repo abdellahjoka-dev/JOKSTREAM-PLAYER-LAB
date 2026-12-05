@@ -3,7 +3,6 @@ import { Tv, Play } from 'lucide-react';
 import './LivePlayer.css';
 
 const isAppleMobile = /iPhone|iPad|iPod/i.test(navigator.userAgent);
-const AD_URL = 'https://asiafilm.org/4/a1fe867df81b1ed0dba6d915dd30c1d2';
 
 export default function LivePlayer({ channel, p2pEnabled = false, p2pUpload = false, onStatus }) {
   const videoRef = useRef(null);
@@ -15,7 +14,6 @@ export default function LivePlayer({ channel, p2pEnabled = false, p2pUpload = fa
   const [bytes, setBytes] = useState({ down: 0, up: 0 });
   const [ready, setReady] = useState(false);
   const [started, setStarted] = useState(false);
-  const adOpened = useRef(false);
 
   useEffect(() => {
     setMode('hls-aac');
@@ -27,13 +25,8 @@ export default function LivePlayer({ channel, p2pEnabled = false, p2pUpload = fa
   const startPlayback = () => {
     const video = videoRef.current;
     if (!video || !ready) return;
-    if (!adOpened.current) {
-      adOpened.current = true;
-      // Open the sponsor only from the visitor's explicit Play gesture.
-      // It never replaces or navigates the Zest tab.
-      const adWindow = window.open(AD_URL, '_blank', 'noopener,noreferrer');
-      try { adWindow?.blur(); window.focus(); } catch {}
-    }
+    // Playback is deliberately isolated from advertising. The Play gesture
+    // starts only the stream and never opens or navigates to an ad.
     video.controls = true;
     video.play().then(() => setStarted(true)).catch(() => {
       video.controls = false;
