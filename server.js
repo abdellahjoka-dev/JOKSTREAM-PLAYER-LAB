@@ -285,6 +285,77 @@ async function stream(req, res, id, ext) {
   }
 }
 
+
+async function probeStreamEndpoint(label, target) {
+  const started = Date.now();
+  let reader;
+  try {
+    const response = await fetch(target, {
+      method: 'GET',
+      headers: { accept: '*/*', 'user-agent': 'JOKSTREAM-Player-Lab-Diagnostic/1.0' },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(12000)
+    });
+    const contentType = response.headers.get('content-type') || '';
+    let firstChunkBytes = 0;
+    let detail = '';
+    if (response.body) {
+      reader = response.body.getReader();
+      const first = await reader.read();
+      if (!first.done && first.value) {
+        firstChunkBytes = first.value.byteLength;
+        if (!response.ok && /json|text|xml/i.test(contentType)) {
+          detail = new TextDecoder().decode(first.value.slice(0, 512)).replace(/[\\r\\n\\t]+/g, ' ').slice(0, 300);
+        }
+      }
+    }
+    const status = response.status;
+    let classification;
+    if (status >= 200 && status < 300) classification = firstChunkBytes > 0 ? 'STREAM_DATA_RECEIVED' : 'EMPTY_STREAM';
+    else if (status === 400) classification = 'HTTP_400_BAD_REQUEST';
+    else if (status === 401 || status === 403) classification = 'HTTP_ACCESS_DENIED';
+    else if (status === 404) classification = 'HTTP_NOT_FOUND';
+    else if (status >= 500) classification = 'UPSTREAM_OR_GATEWAY_5XX';
+    else classification = 'HTTP_' + status;
+    return { path: label, status, ok: response.ok, classification, elapsedMs: Date.now() - started, contentType, firstChunkBytes, detail: detail || undefined };
+  } catch (error) {
+    const message = String(error?.message || error).slice(0, 240);
+    return {
+      path: label, status: 0, ok: false,
+      classification: /timeout|abort/i.test(message) ? 'PROBE_TIMEOUT' : 'FETCH_FAILED',
+      elapsedMs: Date.now() - started, error: message
+    };
+  } finally {
+    try { await reader?.cancel(); } catch {}
+  }
+}
+
+async function diagnoseStream(id) {
+  if (!credentialsReady()) throw new Error('Tuliprox output credentials are not configured on this isolated test service.');
+  const directUrl = new URL('/live/' + encodeURIComponent(USER) + '/' + encodeURIComponent(PASS) + '/' + id + '.ts', UPSTREAM);
+  const workerUrl = new URL('/stream/live/' + id + '.ts', EDGE_ENGINE);
+  const [directTuliprox, cloudflareWorker] = await Promise.all([
+    probeStreamEndpoint('direct-tuliprox', directUrl),
+    probeStreamEndpoint('cloudflare-worker', workerUrl)
+  ]);
+  let comparison = 'INCONCLUSIVE';
+  if (directTuliprox.firstChunkBytes > 0 && cloudflareWorker.firstChunkBytes > 0) comparison = 'BOTH_PATHS_RETURN_STREAM_DATA';
+  else if (directTuliprox.firstChunkBytes > 0 && cloudflareWorker.status >= 400) comparison = 'WORKER_PATH_FAILED_BUT_DIRECT_TULIPROX_WORKS';
+  else if (directTuliprox.status >= 400 && cloudflareWorker.status >= 400) comparison = 'BOTH_PATHS_REJECTED_CHECK_TULIPROX_OR_CHANNEL_SOURCE';
+  else if (directTuliprox.status >= 400 && cloudflareWorker.firstChunkBytes > 0) comparison = 'WORKER_WORKS_DIRECT_PROBE_DIFFERS';
+  else if (directTuliprox.firstChunkBytes === 0 && cloudflareWorker.firstChunkBytes === 0) comparison = 'NO_STREAM_BYTES_CONFIRMED';
+  return {
+    checkedAt: new Date().toISOString(),
+    channelId: id,
+    activePlaybackPath: EDGE_CATALOG_SOURCE ? 'browser → same-origin Render → Cloudflare Worker → Tuliprox' : 'browser → same-origin Render → Tuliprox',
+    browserCorsAppliesToStreamHop: false,
+    note: 'The browser requests the same-origin Render /stream route. Render then fetches the Worker/Tuliprox server-to-server, where browser CORS enforcement does not apply.',
+    comparison,
+    directTuliprox,
+    cloudflareWorker
+  };
+}
+
 async function streamAac(req, res, id, ext) {
   if (!credentialsReady()) return send(res, 503, { error: 'Tuliprox output credentials are not configured on this test service.' });
   if (!fs.existsSync(FFMPEG_BIN)) return send(res, 503, { error: 'System FFmpeg is unavailable on this instance.', binary: FFMPEG_BIN });
@@ -500,6 +571,17 @@ const server = http.createServer(async (req, res) => {
       },
       checks
     });
+  }
+
+  const streamDiagnosticMatch = url.pathname.match(/^\\/api\\/stream-diagnostic\\/([0-9]{1,12})$/);
+  if (streamDiagnosticMatch) {
+    if (req.method !== 'GET') return send(res, 405, { error: 'method_not_allowed' });
+    try {
+      const result = await diagnoseStream(streamDiagnosticMatch[1]);
+      return send(res, 200, result);
+    } catch (error) {
+      return send(res, 503, { error: 'stream_diagnostic_unavailable', detail: String(error?.message || error).slice(0, 240) });
+    }
   }
   if (url.pathname === '/api/live/categories') return catalog(res, 'get_live_categories');
   if (url.pathname === '/api/live/streams') return catalog(res, 'get_live_streams');
