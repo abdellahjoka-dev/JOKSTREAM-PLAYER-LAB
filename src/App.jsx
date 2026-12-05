@@ -130,7 +130,7 @@ export default function App() {
         <div className="zest-player-footer"><span role="status">{status}</span><div className="zest-player-tools">
           <label title="Enable optional HLS peer-assisted delivery"><input type="checkbox" checked={p2pEnabled} onChange={e => setP2pEnabled(e.target.checked)}/> P2P beta</label>
           {p2pEnabled && <label title="Allow this device to upload HLS segments"><input type="checkbox" checked={p2pUpload} onChange={e => setP2pUpload(e.target.checked)}/> Share upload</label>}
-        </div></div>
+        </div><small className="zest-p2p-note">WebRTC may expose your public network IP to connected peers. P2P is optional.</small></div>
         {p2pEnabled && <p className="zest-privacy">P2P is optional and currently applies to HLS playback only. Connected peers may see your public network IP. Disable P2P for standard HTTP streaming.</p>}
       </section>
 
