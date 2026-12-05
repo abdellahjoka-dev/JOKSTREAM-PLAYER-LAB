@@ -1,0 +1,43 @@
+import React, { useEffect, useRef, useState } from 'react';
+import mpegts from 'mpegts.js';
+import Hls from 'hls.js';
+import { HlsJsP2PEngine } from 'p2p-media-loader-hlsjs';
+import './LivePlayer.css';
+const isAppleMobile=/iPhone|iPad|iPod/i.test(navigator.userAgent);
+export default function LivePlayer({channel,p2pEnabled=false,p2pUpload=false,onStatus}){
+ const videoRef=useRef(null),[mode,setMode]=useState(()=>isAppleMobile?'hls-aac':'mpegts'),[status,setStatus]=useState('Preparing stream…'),[attempt,setAttempt]=useState(0),[p2pPeers,setP2pPeers]=useState(0),[bytes,setBytes]=useState({down:0,up:0});
+ useEffect(()=>{setMode(p2pEnabled?'hls-aac':isAppleMobile?'hls-aac':'mpegts');},[channel?.id,p2pEnabled]);
+ useEffect(()=>{
+  const video=videoRef.current;if(!video||!channel?.id)return undefined;let disposed=false,engine=null;
+  const report=message=>{if(disposed)return;setStatus(message);onStatus?.(message);};
+  const cleanup=()=>{try{engine?.pause?.();engine?.unload?.();engine?.detachMediaElement?.();engine?.destroy?.();}catch{}video.removeAttribute('src');video.load();};
+  const events=['playing','waiting','stalled','error'],handlers={playing:()=>report('Playing · '+mode.toUpperCase()),waiting:()=>report('Buffering…'),stalled:()=>report('Waiting for stream data…'),error:()=>report('Browser media error · code '+(video.error?.code||'unknown'))};
+  events.forEach(name=>video.addEventListener(name,handlers[name]));cleanup();video.controls=true;video.playsInline=true;video.preload='none';video.muted=false;
+  const start=async()=>{try{
+   report('Requesting secure playback ticket…');
+   const ticketResponse=await fetch('/api/stream-ticket/'+encodeURIComponent(channel.id)+'?mode='+encodeURIComponent(mode)+'&ext=ts',{cache:'no-store'}),ticket=await ticketResponse.json().catch(()=>({}));
+   if(!ticketResponse.ok||!ticket.url)throw new Error(ticket.detail||ticket.error||'Ticket HTTP '+ticketResponse.status);
+   const source=ticket.url;
+   if(mode==='mpegts'){
+    if(!mpegts.isSupported()){report('MPEG-TS unavailable · switching to HLS');setMode('hls-aac');return;}
+    engine=mpegts.createPlayer({type:'mpegts',isLive:true,url:source},{enableWorker:true,enableStashBuffer:true,stashInitialSize:512*1024,lazyLoad:false,liveBufferLatencyChasing:true,liveBufferLatencyMaxLatency:25,liveBufferLatencyMinRemain:5,autoCleanupSourceBuffer:true,autoCleanupMaxBackwardDuration:60,autoCleanupMinBackwardDuration:30});
+    engine.on(mpegts.Events.ERROR,(type,detail,info)=>{if(!disposed)report('MPEG-TS '+detail+(info?.code?' · '+info.code:''));});
+    engine.on(mpegts.Events.MEDIA_INFO,info=>{if(!disposed)report('Stream received · '+[info?.videoCodec,info?.audioCodec].filter(Boolean).join(' + '));});
+    engine.attachMediaElement(video);engine.load();engine.play().catch(()=>report('Tap Play to start video and sound.'));
+   }else if(video.canPlayType('application/vnd.apple.mpegurl')&&isAppleMobile){
+    report('Native HLS · iPhone / Safari compatibility');video.src=source;video.load();video.play().catch(()=>report('Tap Play to start HLS.'));
+   }else if(Hls.isSupported()){
+    const config={enableWorker:true,lowLatencyMode:false,backBufferLength:30,maxBufferLength:35,maxMaxBufferLength:60};
+    if(p2pEnabled){
+     const HlsWithP2P=HlsJsP2PEngine.injectMixin(Hls);
+     engine=new HlsWithP2P({...config,p2p:{core:{swarmId:'zest-hls-live-'+String(channel.id),segmentMemoryStorageLimit:64,announceTrackers:['wss://tracker.novage.com.ua','wss://tracker.webtorrent.dev','wss://tracker.openwebtorrent.com'],p2pMaxPeers:4,mainStream:{p2pMaxPeers:4,simultaneousP2PDownloads:2,simultaneousHttpDownloads:2,isP2PUploadDisabled:!p2pUpload},secondaryStream:{p2pMaxPeers:4,simultaneousP2PDownloads:2,simultaneousHttpDownloads:2,isP2PUploadDisabled:!p2pUpload}},onHlsJsCreated(instance){const pe=instance.p2pEngine;pe.addEventListener('onPeerConnect',()=>setP2pPeers(n=>n+1));pe.addEventListener('onPeerClose',()=>setP2pPeers(n=>Math.max(0,n-1)));pe.addEventListener('onChunkDownloaded',(length,source)=>{if(source==='p2p')setBytes(v=>({...v,down:v.down+(Number(length)||0)}));});pe.addEventListener('onChunkUploaded',length=>setBytes(v=>({...v,up:v.up+(Number(length)||0)}));}}});
+    }else engine=new Hls(config);
+    engine.on(Hls.Events.ERROR,(_,data)=>{if(!disposed&&data.fatal)report('HLS error · '+data.type+(data.response?.code?' HTTP '+data.response.code:''));});
+    engine.loadSource(source);engine.attachMedia(video);engine.on(Hls.Events.MANIFEST_PARSED,()=>video.play().catch(()=>report('Tap Play to start HLS.')));
+    report(p2pEnabled?'HLS + optional P2P · HTTP fallback enabled':'HLS compatibility playback');
+   }else{report('Using native HLS playback');video.src=source;video.load();video.play().catch(()=>report('Tap Play to start HLS.'));}
+  }catch(error){report('Playback setup failed · '+(error?.message||error));}};
+  start();return()=>{disposed=true;events.forEach(name=>video.removeEventListener(name,handlers[name]));cleanup();};
+ },[channel?.id,mode,attempt,p2pEnabled,p2pUpload,onStatus]);
+ return <div className="jok-live-player zest-live-player"><video ref={videoRef} controls playsInline preload="none"/><div className="jok-live-player-actions"><span role="status">{status}</span><div className="zest-player-action-buttons"><button type="button" onClick={()=>setMode(v=>v==='mpegts'?'hls-aac':'mpegts')}>{mode==='mpegts'?'Use HLS':'Use MPEG-TS'}</button><button type="button" onClick={()=>setAttempt(v=>v+1)}>↻ Retry</button></div></div>{p2pEnabled&&mode==='hls-aac'&&<div className="zest-p2p-stats">P2P peers {p2pPeers} · received {(bytes.down/1048576).toFixed(2)} MB · shared {(bytes.up/1048576).toFixed(2)} MB</div>}</div>;
+}
