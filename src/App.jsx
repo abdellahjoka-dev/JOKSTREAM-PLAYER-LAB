@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import mpegts from 'mpegts.js';
 import Hls from 'hls.js';
+import { HlsJsP2PEngine } from 'p2p-media-loader-hlsjs';
 import './Lab.css';
 
 const EDGE = ''; // Same-origin proxy; gateway credentials stay server-side.
@@ -88,6 +89,8 @@ export default function App() {
   const catalogRetryTimer = useRef(null);
   const catalogRetryAttempt = useRef(0);
   const recoveryStableTimer = useRef(null);
+  const wsRef = useRef(null);
+  const p2pPeers = useRef(new Set());
   const [channels, setChannels] = useState([]);
   const [categories, setCategories] = useState([]);
   const [selected, setSelected] = useState(null);
@@ -103,11 +106,29 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [diagnosticBusy, setDiagnosticBusy] = useState(false);
   const [lastStreamDiagnostic, setLastStreamDiagnostic] = useState(null);
+  const [liveViewers, setLiveViewers] = useState(0);
+  const [p2pEnabled, setP2pEnabled] = useState(true);
+  const [p2pUploadAllowed, setP2pUploadAllowed] = useState(true);
+  const [p2pStats, setP2pStats] = useState({ peers: 0, httpDownloaded: 0, p2pDownloaded: 0, p2pUploaded: 0 });
 
   const log = (message, level = 'info') => {
     const entry = { time: now(), message, level };
     setLogs(previous => [entry, ...previous].slice(0, 100));
   };
+
+  function connectPresence(channelId) {
+    try { wsRef.current?.close(); } catch {}
+    setLiveViewers(0);
+    try {
+      const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const socket = new WebSocket(scheme + '//' + window.location.host + '/ws?channel=' + encodeURIComponent(String(channelId)));
+      wsRef.current = socket;
+      socket.onmessage = event => {
+        try { const message = JSON.parse(event.data); if (message.type === 'presence' && String(message.channelId) === String(channelId)) setLiveViewers(Number(message.viewers) || 0); } catch {}
+      };
+      socket.onerror = () => log('WEBSOCKET PRESENCE · connection unavailable; playback continues normally', 'warn');
+    } catch (error) { log('WEBSOCKET PRESENCE · ' + (error?.message || error), 'warn'); }
+  }
 
   const stop = (userInitiated = true) => {
     if (userInitiated) manualStop.current = true;
@@ -119,6 +140,9 @@ export default function App() {
     lastProgressAt.current = 0;
     lastTimePosition.current = -1;
     generation.current += 1;
+    try { wsRef.current?.close(); } catch {}
+    wsRef.current = null;
+    setLiveViewers(0);
     try { engineRef.current?.destroy(); } catch {}
     engineRef.current = null;
     const video = videoRef.current;
@@ -344,12 +368,19 @@ export default function App() {
     setBusy(true);
     startedAt.current = performance.now();
     const ext = extensionOf(channel, requestedMode === 'hls' ? 'm3u8' : '');
-    const sourcePrefix = requestedMode === 'aac-transcode' ? '/stream-aac/' : '/stream/';
-    const sourcePath = sourcePrefix + encodeURIComponent(String(channel.stream_id)) + '.' + ext;
-    // mpegts.js may fetch from its dedicated Web Worker, where a root-relative
-    // URL has no base. Resolve it in the page before passing it to either engine.
+    const ticketMode = requestedMode === 'hls-aac' ? 'hls-aac' : requestedMode;
+    let ticket;
+    try { ticket = await api('/api/stream-ticket/' + encodeURIComponent(String(channel.stream_id)) + '?mode=' + encodeURIComponent(ticketMode) + '&ext=' + encodeURIComponent(ext)); }
+    catch (error) {
+      setBusy(false); setStatus('Could not authorize stream · ' + (error?.message || error));
+      log('STREAM TICKET FAILED · ' + (error?.message || error), 'error'); return;
+    }
+    const sourcePath = ticket.url;
     const source = new URL(sourcePath, window.location.origin).href;
     sourceRef.current = sourcePath;
+    connectPresence(channel.stream_id);
+    p2pPeers.current = new Set();
+    setP2pStats({ peers: 0, httpDownloaded: 0, p2pDownloaded: 0, p2pUploaded: 0 });
     setMetrics({ ...emptyMetrics(), firstFrame: 'Waiting…', protocol: requestedMode.toUpperCase() });
     setSession(previous => ({ ...previous, plays: previous.plays + 1, startedAt: now() }));
     setStatus('Starting ' + requestedMode.toUpperCase() + ' · ' + (channel.name || channel.stream_id));
@@ -357,7 +388,7 @@ export default function App() {
     const video = videoRef.current;
 
     try {
-      if (requestedMode === 'hls') {
+      if (requestedMode === 'hls' || requestedMode === 'hls-aac') {
         if (Hls.isSupported()) {
           const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
           const weakNetwork = Boolean(connection && (
@@ -368,11 +399,52 @@ export default function App() {
           log('NETWORK PROFILE · ' + (connection?.effectiveType || 'unknown') +
             (Number.isFinite(connection?.downlink) ? ' · downlink=' + connection.downlink + ' Mbps' : '') +
             ' · ' + (weakNetwork ? 'buffer-protective' : 'standard'));
-          const hls = new Hls({
+          const baseHlsConfig = {
             enableWorker: true, lowLatencyMode: false, backBufferLength: 30,
             maxBufferLength: weakNetwork ? 45 : 30,
             maxMaxBufferLength: weakNetwork ? 90 : 60
-          });
+          };
+          const uploadDisabled = weakNetwork || !p2pUploadAllowed;
+          let hls;
+          if (p2pEnabled) {
+            const HlsWithP2P = HlsJsP2PEngine.injectMixin(Hls);
+            hls = new HlsWithP2P({
+              ...baseHlsConfig,
+              p2p: {
+                core: {
+                  swarmId: 'jokstream-live-hls-v1-' + String(channel.stream_id),
+                  announceTrackers: ['wss://tracker.novage.com.ua', 'wss://tracker.webtorrent.dev', 'wss://tracker.openwebtorrent.com'],
+                  p2pMaxPeers: 4,
+                  mainStream: { p2pMaxPeers: 4, simultaneousP2PDownloads: 2, simultaneousHttpDownloads: 2, isP2PUploadDisabled: uploadDisabled },
+                  secondaryStream: { p2pMaxPeers: 4, simultaneousP2PDownloads: 2, simultaneousHttpDownloads: 2, isP2PUploadDisabled: uploadDisabled }
+                },
+                onHlsJsCreated(instance) {
+                  const engine = instance.p2pEngine;
+                  engine.addEventListener('onPeerConnect', params => {
+                    p2pPeers.current.add(params.peerId);
+                    setP2pStats(previous => ({ ...previous, peers: p2pPeers.current.size }));
+                    log('P2P PEER CONNECTED · ' + params.peerId);
+                  });
+                  engine.addEventListener('onPeerClose', params => {
+                    p2pPeers.current.delete(params.peerId);
+                    setP2pStats(previous => ({ ...previous, peers: p2pPeers.current.size }));
+                    log('P2P PEER CLOSED · ' + params.peerId, 'warn');
+                  });
+                  engine.addEventListener('onChunkDownloaded', (bytesLength, sourceType) => {
+                    const key = sourceType === 'p2p' ? 'p2pDownloaded' : 'httpDownloaded';
+                    setP2pStats(previous => ({ ...previous, [key]: previous[key] + (Number(bytesLength) || 0) }));
+                  });
+                  engine.addEventListener('onChunkUploaded', bytesLength => {
+                    setP2pStats(previous => ({ ...previous, p2pUploaded: previous.p2pUploaded + (Number(bytesLength) || 0) }));
+                  });
+                }
+              }
+            });
+            log('P2P MESH ENABLED · max 4 peers · 2 P2P downloads · upload=' + (uploadDisabled ? 'receive-only' : 'allowed'));
+          } else {
+            hls = new Hls(baseHlsConfig);
+            log('P2P DISABLED · standard HLS/HTTP fallback');
+          }
           engineRef.current = hls;
           hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
             log('HLS MANIFEST · levels=' + data.levels.length);
@@ -495,7 +567,7 @@ export default function App() {
       firstFrameRecorded.current = true;
       setMetrics(previous => ({ ...previous, firstFrame: elapsed + ' s' }));
       log('PLAYING · first frame in ' + elapsed + ' s');
-      if (modeRef.current === 'aac-transcode') log('AAC TRANSCODE · player accepted the transcoded stream');
+      if (modeRef.current === 'aac-transcode' || modeRef.current === 'hls-aac') log('AAC COMPATIBILITY · player accepted the transcoded AAC stream');
     }
     setStatus('PLAYING · ' + (selectedRef.current?.name || 'Live channel'));
     updateVideoMetrics();
@@ -570,11 +642,11 @@ export default function App() {
   return <main className="lab-root">
     <header className="lab-top">
       <div>
-        <div className="lab-kicker">INDEPENDENT STREAMING TEST ENVIRONMENT</div>
-        <h1>JOKSTREAM <span>PLAYER LAB</span></h1>
-        <p>Live playback diagnostics · Tuliprox upstream · transport, codec and recovery tests</p>
+        <div className="lab-kicker">LIVE STREAMING · DIRECT TULIPROX · SMART DELIVERY</div>
+        <h1>JOKSTREAM <span>LIVE</span></h1>
+        <p>Live channels · Android / iPhone playback · optional WebRTC P2P delivery</p>
       </div>
-      <span className="lab-pill">{loading ? 'CONNECTING' : 'TULIPROX TEST LINK'}</span>
+      <span className="lab-pill">{loading ? 'CONNECTING' : 'LIVE SERVICE'}</span>
     </header>
 
     <section className="lab-card progress-card">
@@ -607,12 +679,18 @@ export default function App() {
       <div className="lab-actions">
         <button disabled={!selected || busy} onClick={() => play(selected, 'mpegts')}>▶ Test MPEG-TS</button>
         <button className="report-button" disabled={!selected || diagnosticBusy} onClick={diagnoseSelectedStream}>{diagnosticBusy ? 'Diagnosing…' : 'Diagnose Source / Worker'}</button>
-        <button className="hls-button" disabled={!selected || busy} onClick={() => play(selected, 'hls')}>Test HLS</button>
-        <button className="aac-button" disabled={!selected || busy} onClick={() => play(selected, 'aac-transcode')}>♫ AAC Audio Transcode</button>
+        <button className="hls-button" disabled={!selected || busy} onClick={() => play(selected, 'hls')}>HLS Source</button>
+        <button className="aac-button" disabled={!selected || busy} onClick={() => play(selected, 'aac-transcode')}>♫ AAC MPEG-TS</button>
+        <button className="hls-button" disabled={!selected || busy} onClick={() => play(selected, 'hls-aac')}>iPhone HLS + AAC · P2P</button>
         <button className="stop-button" onClick={() => { stop(); recoveryAttempts.current = 0; setMode('idle'); modeRef.current = 'idle'; setStatus('Playback stopped'); log('PLAYBACK STOPPED'); }}>Stop</button>
         <button className="report-button" onClick={copyReport}>Copy All Report</button>
       </div>
-      <p className="lab-hint">MPEG-TS uses the channel's declared container extension, falling back to .ts. HLS explicitly requests .m3u8. AAC Audio Transcode uses the isolated Player Lab FFmpeg relay: video is copied, audio is converted to AAC in real time. Original MPEG-TS and HLS tests remain unchanged.</p>
+      <div className="live-options">
+        <label><input type="checkbox" checked={p2pEnabled} onChange={event => setP2pEnabled(event.target.checked)} /> Enable optional P2P for HLS</label>
+        <label><input type="checkbox" checked={p2pUploadAllowed} onChange={event => setP2pUploadAllowed(event.target.checked)} /> Allow this device to share when connection is strong</label>
+        <span>{liveViewers} viewer(s) · {p2pStats.peers} P2P peer(s) · P2P ↓ {(p2pStats.p2pDownloaded / 1048576).toFixed(2)} MB · ↑ {(p2pStats.p2pUploaded / 1048576).toFixed(2)} MB</span>
+      </div>
+      <p className="lab-hint">MPEG-TS remains the primary route. AAC MPEG-TS preserves the verified video-copy/audio-AAC conversion. iPhone HLS + AAC creates short-lived rolling HLS segments in temporary server storage only. P2P shares HLS segments through WebRTC DataChannels; weak connections are automatically receive-only. If P2P is unavailable, HLS continues over HTTP.</p>
     </section>
 
     <section className="lab-grid">
@@ -660,6 +738,6 @@ export default function App() {
         </div>
       </aside>
     </section>
-    <footer className="lab-footer">JOKSTREAM PLAYER LAB · AUTHENTICATED PROVIDER GATEWAY · ISOLATED TEST ENVIRONMENT</footer>
+    <footer className="lab-footer">JOKSTREAM LIVE · SECURE SERVER-SIDE PROVIDER RELAY · OPTIONAL PEER-ASSISTED HLS</footer>
   </main>;
 }
