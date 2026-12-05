@@ -7,7 +7,7 @@ const AD_URL = 'https://asiafilm.org/4/a1fe867df81b1ed0dba6d915dd30c1d2';
 const PAGE_SIZE = 500;
 const ADULT = /(adult|xxx|porn|porno|erotic|erotica|playboy|brazzers|hustler|dorcel|penthouse|18\s*\+|للكبار|للبالغين|اباحي|إباحي|بورنو|بورن|سكس|جنسي|جنسية|عري)/i;
 
-async function getJson(path, timeout = 25000) {
+async function getJson(path, timeout = 90000) {
   const response = await fetch(path, { headers: { Accept: 'application/json' }, cache: 'no-store', signal: AbortSignal.timeout(timeout) });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(body.detail || body.error || 'HTTP ' + response.status);
@@ -25,8 +25,9 @@ export default function App() {
   const [error, setError] = useState('');
   const [status, setStatus] = useState('Ready to connect');
   const [menuOpen, setMenuOpen] = useState(false);
-  const [p2pEnabled, setP2pEnabled] = useState(false);
-  const [p2pUpload, setP2pUpload] = useState(() => {
+  // Peer assistance is managed silently in the background; no visitor-facing P2P controls.
+  const p2pEnabled = true;
+  const [p2pUpload] = useState(() => {
     const c = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
     return Boolean(c && !c.saveData && !/2g|3g/i.test(String(c.effectiveType || '')) && (!Number.isFinite(c.downlink) || c.downlink >= 2.5));
   });
@@ -40,7 +41,7 @@ export default function App() {
     loadLock.current = true;
     setLoading(true); setError(''); setStatus('Connecting to Tuliprox…');
     try {
-      const first = await getJson('/api/live/catalog?page=1&limit=' + PAGE_SIZE + (force ? '&refresh=1' : ''));
+      const first = await getJson('/api/live/catalog?page=1&limit=' + PAGE_SIZE + (force ? '&refresh=1' : ''), 90000);
       if (!Array.isArray(first.items)) throw new Error('Invalid catalogue response');
       const totalPages = Math.max(1, Number(first.pages || 1));
       const rows = first.items.slice();
@@ -75,8 +76,9 @@ export default function App() {
       setGroups(['All', ...names]);
       setStatus('Connected · ' + unique.length.toLocaleString() + ' channels');
     } catch (e) {
-      setError('Could not load live channels. ' + (e?.message || 'Unknown error'));
-      setStatus('Connection problem');
+      const reason = e?.message || 'Unknown error';
+      setError('Could not load live channels. ' + reason);
+      setStatus('Connection problem · ' + reason);
     } finally { setLoading(false); loadLock.current = false; }
   }, []);
 
@@ -124,17 +126,12 @@ export default function App() {
       <section className="zest-player-card">
         <div className="zest-player-heading"><div><span className="eyebrow"><i className="live-dot"/> ON AIR</span><h2>{active?.name || 'Choose a channel to start watching'}</h2><p>{active?.categoryName || 'Your live stream will appear here'}</p></div><div className="zest-viewer-badge"><Users size={15}/><span>{viewerCount}</span> watching</div></div>
         <div className="zest-video-wrap">
-          {active ? <LivePlayer key={active.id} channel={active} p2pEnabled={p2pEnabled} p2pUpload={p2pUpload} onStatus={setStatus}/> :
-            <div className="live-placeholder"><Radio size={48}/><h3>Ready when you are</h3><p>Select any channel from the list below.</p></div>}
+          <LivePlayer key={active?.id || 'idle'} channel={active} p2pEnabled={p2pEnabled} p2pUpload={p2pUpload} onStatus={setStatus}/>
         </div>
-        <div className="zest-player-footer"><span role="status">{status}</span><div className="zest-player-tools">
-          <label title="Enable optional HLS peer-assisted delivery"><input type="checkbox" checked={p2pEnabled} onChange={e => setP2pEnabled(e.target.checked)}/> P2P beta</label>
-          {p2pEnabled && <label title="Allow this device to upload HLS segments"><input type="checkbox" checked={p2pUpload} onChange={e => setP2pUpload(e.target.checked)}/> Share upload</label>}
-        </div><small className="zest-p2p-note">WebRTC may expose your public network IP to connected peers. P2P is optional.</small></div>
-        {p2pEnabled && <p className="zest-privacy">P2P is optional and currently applies to HLS playback only. Connected peers may see your public network IP. Disable P2P for standard HTTP streaming.</p>}
+        <div className="zest-player-footer"><span role="status">{status}</span></div>
       </section>
 
-      {active && <ChatRoom channelId={active.id} title={active.name} onViewersChange={setViewerCount}/>}
+      <ChatRoom channelId={active?.id || '0'} title={active?.name || 'Live chat'} onViewersChange={setViewerCount}/>
 
       <div className="zest-ad-inline"><span>ADVERTISEMENT</span><a href={AD_URL} target="_blank" rel="noopener noreferrer">Sponsored · Explore this offer</a></div>
 
