@@ -131,7 +131,7 @@ export default function App() {
         <div className="zest-player-footer"><span role="status">{status}</span></div>
       </section>
 
-      <ChatRoom channelId={active?.id || '0'} title={active?.name || 'Live chat'} onViewersChange={setViewerCount}/>
+      <ChatRoom channelId={active?.id || '0'} title={active?.name || 'Live chat'} onViewersChange={count => setViewerCount(active ? count : 0)}/>
 
       <div className="zest-ad-inline"><span>ADVERTISEMENT</span><a href={AD_URL} target="_blank" rel="noopener noreferrer">Sponsored · Explore this offer</a></div>
 
