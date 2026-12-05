@@ -54,6 +54,7 @@ const STREAM_TICKET_TTL_SECONDS = 15 * 60;
 const MAX_HLS_SESSIONS = Math.max(1, Number(process.env.MAX_HLS_SESSIONS || 1));
 const HLS_SEGMENT_SECONDS = Math.max(2, Math.min(8, Number(process.env.HLS_SEGMENT_SECONDS || 4)));
 const HLS_SESSIONS = new Map();
+const HLS_STARTING = new Map();
 const edgeCatalogCache = new Map();
 const edgeCatalogInflight = new Map();
 
@@ -442,7 +443,7 @@ async function startHlsSession(id, ext) {
   const key = id + ':' + ext, existing = HLS_SESSIONS.get(key);
   if (existing && !existing.cleaned && !existing.ended) { touchHlsSession(existing); return existing; }
   if (existing && !existing.cleaned) await cleanupHlsSession(existing);
-  if (HLS_SESSIONS.size >= MAX_HLS_SESSIONS) throw Object.assign(new Error('HLS transcoder capacity is busy; try again shortly'), { status: 503 });
+  if (HLS_SESSIONS.size + HLS_STARTING.size >= MAX_HLS_SESSIONS) throw Object.assign(new Error('HLS transcoder capacity is busy; try again shortly'), { status: 503 });
   const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'jokstream-hls-'));
   const playlistPath = path.join(dir, 'index.m3u8'), controller = new AbortController();
   const upstream = await fetchDirectTuliprox(id, ext, { accept: '*/*' }, controller.signal).catch(async error => {
@@ -483,6 +484,16 @@ async function startHlsSession(id, ext) {
   touchHlsSession(session);
   return session;
 }
+async function getOrStartHlsSession(id, ext) {
+  const key = id + ':' + ext;
+  const active = HLS_SESSIONS.get(key);
+  if (active && !active.cleaned && !active.ended) { touchHlsSession(active); return active; }
+  if (HLS_STARTING.has(key)) return HLS_STARTING.get(key);
+  const request = startHlsSession(id, ext);
+  HLS_STARTING.set(key, request);
+  try { return await request; }
+  finally { if (HLS_STARTING.get(key) === request) HLS_STARTING.delete(key); }
+}
 async function waitForHlsReady(session, timeoutMs = 18000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -504,7 +515,7 @@ async function streamHls(req, res, id, fileName, url) {
   let session = HLS_SESSIONS.get(key);
   try {
     if (fileName === 'index.m3u8') {
-      if (!session || session.cleaned || session.ended) session = await startHlsSession(id, ext);
+      if (!session || session.cleaned || session.ended) session = await getOrStartHlsSession(id, ext);
       await waitForHlsReady(session); touchHlsSession(session);
       const manifest = await fs.promises.readFile(session.playlistPath, 'utf8');
       const token = url.searchParams.get('token') || '';
@@ -512,13 +523,13 @@ async function streamHls(req, res, id, fileName, url) {
         const value = line.trim();
         if (!value || value.startsWith('#')) return line;
         const segment = path.basename(value);
-        if (!/^seg-[0-9]{6}\\.ts$/.test(segment)) return line;
+        if (!/^seg-[0-9]{6}\.ts$/.test(segment)) return line;
         return '/stream-hls/' + id + '/' + segment + '?ext=' + ext + '&token=' + encodeURIComponent(token);
       }).join('\n');
       res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl', 'cache-control': 'no-store', 'access-control-allow-origin': '*', 'x-content-type-options': 'nosniff' });
       return res.end(rewritten);
     }
-    if (!/^seg-[0-9]{6}\\.ts$/.test(fileName)) return send(res, 404, { error: 'segment_not_found' });
+    if (!/^seg-[0-9]{6}\.ts$/.test(fileName)) return send(res, 404, { error: 'segment_not_found' });
     if (!session || session.cleaned) return send(res, 404, { error: 'hls_session_expired' });
     const file = path.join(session.dir, fileName);
     let stat; try { stat = await fs.promises.stat(file); } catch { return send(res, 404, { error: 'segment_not_ready' }); }
