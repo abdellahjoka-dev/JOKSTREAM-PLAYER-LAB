@@ -109,7 +109,10 @@ export default function App() {
   const [lastStreamDiagnostic, setLastStreamDiagnostic] = useState(null);
   const [liveViewers, setLiveViewers] = useState(0);
   const [p2pEnabled, setP2pEnabled] = useState(true);
-  const [p2pUploadAllowed, setP2pUploadAllowed] = useState(true);
+  const [p2pUploadAllowed, setP2pUploadAllowed] = useState(() => {
+    const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+    return Boolean(connection && !connection.saveData && !/2g|3g/i.test(String(connection.effectiveType || '')) && (!Number.isFinite(connection.downlink) || connection.downlink >= 2.5));
+  });
   const [p2pStats, setP2pStats] = useState({ peers: 0, httpDownloaded: 0, p2pDownloaded: 0, p2pUploaded: 0 });
 
   const log = (message, level = 'info') => {
