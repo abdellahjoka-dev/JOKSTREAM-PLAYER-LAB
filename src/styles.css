@@ -120,3 +120,64 @@
 .live-playback-status{color:#d7c58b;font-size:12px;line-height:1.5;margin:8px 0 0;overflow-wrap:anywhere}
 .live-playback-retry{margin-top:10px;padding:8px 12px;font-size:11px}
 .live-page-title{padding-top:28px}
+
+/* Zest public live test */
+.zest-shell{min-height:100vh;background:radial-gradient(ellipse at 70% -18%,#28200e 0,transparent 38%),#080909}
+.zest-brand{text-decoration:none;color:#f5f2e9}.zest-brand>span:last-child>span{color:var(--gold)}
+.zest-live-pill{display:inline-flex;align-items:center;gap:7px;color:#ff7777;font-size:10px;font-weight:800;letter-spacing:1.5px;padding:7px 10px;border:1px solid #ff565633;border-radius:20px}
+.zest-live-pill i{width:7px;height:7px;border-radius:50%;background:#ff4d4d;box-shadow:0 0 9px #ff4d4d}
+.zest-content{padding-top:22px}
+.zest-intro{min-height:210px;margin:12px 0 22px;padding:30px clamp(22px,5vw,58px);border:1px solid #e7bd5833;border-radius:14px;background:linear-gradient(110deg,#16160f,#101211 64%,#211b0d);display:flex;align-items:center;justify-content:space-between;overflow:hidden;position:relative}
+.zest-intro h1{font:800 clamp(34px,5vw,58px)/1.02 Manrope,sans-serif;letter-spacing:-2px;margin:13px 0}
+.zest-intro h1 em{font-style:normal;color:var(--gold)}
+.zest-intro p{max-width:510px;color:#aaa;font-size:13px;line-height:1.7;margin:0}
+.zest-intro-mark{width:170px;height:170px;flex:none;border:1px solid #d5aa4a55;border-radius:50%;display:flex;flex-direction:column;align-items:center;justify-content:center;box-shadow:0 0 50px #e7bd5816,inset 0 0 40px #e7bd5810;margin-right:5%}
+.zest-intro-mark span{font:800 88px Manrope;color:var(--gold);line-height:1}
+.zest-intro-mark small{font-size:8px;letter-spacing:2px;color:#bda66d;margin-top:8px}
+.zest-ad{min-height:66px;margin:0 0 16px;padding:10px 14px;display:flex;align-items:center;gap:15px;border:1px dashed #7e6a3d;border-radius:9px;background:#11120f}
+.zest-ad>div{display:flex;flex-direction:column;gap:3px;flex:1}
+.zest-ad span,.zest-ad-inline>span{font-size:8px;letter-spacing:1.6px;color:#a38b4e;font-weight:800}
+.zest-ad strong{font-size:12px;color:#e8d59c}.zest-ad small{font-size:9px;color:#777}
+.zest-ad a,.zest-ad-inline a{font-size:10px;color:var(--gold);text-decoration:none;border:1px solid #e7bd5855;padding:8px 11px;border-radius:7px}
+.zest-ad>button{border:0;background:none;color:#777;padding:5px}
+.zest-player-card{background:var(--panel);border:1px solid #3b3423;border-radius:12px;overflow:hidden;box-shadow:0 14px 36px #0005}
+.zest-player-heading{padding:14px 17px;display:flex;align-items:center;justify-content:space-between;gap:12px}
+.zest-player-heading h2{font:700 19px Manrope;margin:6px 0 3px;color:#f3e7c2}
+.zest-player-heading p{margin:0;color:#888;font-size:10px}
+.zest-player-heading .eyebrow{letter-spacing:1.5px}
+.zest-viewer-badge{display:flex;align-items:center;gap:6px;white-space:nowrap;color:#d9bd70;font-size:10px;border:1px solid #e7bd5833;padding:7px 9px;border-radius:20px}
+.zest-video-wrap{background:#000;min-height:210px;aspect-ratio:16/9;display:grid;place-items:center}
+.zest-video-wrap .jok-live-player{width:100%;height:100%}
+.zest-player-footer{padding:9px 13px;display:flex;justify-content:space-between;align-items:center;gap:12px;border-top:1px solid #ffffff0d;background:#0d0f0f}
+.zest-player-footer>span{font-size:10px;color:#c7b783;overflow-wrap:anywhere}
+.zest-player-tools{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.zest-player-tools label{font-size:9px;color:#c4b47d;display:flex;align-items:center;gap:5px;white-space:nowrap}
+.zest-player-tools input{accent-color:var(--gold)}
+.zest-privacy{margin:0;padding:6px 12px 9px;background:#0d0f0f;color:#998c6b;font-size:9px;line-height:1.45}
+.zest-ad-inline{margin:14px 0 24px;padding:9px 12px;display:flex;align-items:center;justify-content:space-between;gap:10px;border:1px dashed #655632;border-radius:8px;background:#0d0f0e}
+.zest-catalog{margin:26px 0 38px}
+.zest-catalog-title{display:flex;align-items:end;justify-content:space-between;margin-bottom:14px}
+.zest-catalog-title h2{font:700 25px Manrope;margin:6px 0 0}
+.zest-catalog-title h2 small{font:600 11px 'DM Sans';color:#b99a50;margin-left:6px}
+.zest-browser{display:grid;grid-template-columns:minmax(220px,.8fr) minmax(0,1.2fr);gap:14px;align-items:stretch}
+.zest-browser .playlist-panel,.zest-browser .channel-panel{max-height:620px;min-height:440px}
+.zest-browser .playlist-panel{padding:14px;background:var(--panel);border:1px solid var(--line);border-radius:11px;display:flex;flex-direction:column;overflow:hidden}
+.zest-panel-title{display:flex;align-items:center;justify-content:space-between;padding:1px 2px 12px;border-bottom:1px solid #ffffff0c}
+.zest-panel-title h3{margin:0;font:700 13px Manrope;color:#e9d8a5}
+.zest-panel-title>span{font-size:10px;color:#b99a50}
+.zest-browser .playlist-list{overflow:auto;padding-top:7px}
+.zest-browser .playlist-list button{width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px;text-align:left;padding:10px 9px;border:0;border-radius:7px;background:none;color:#c8c8c0;font-size:11px}
+.zest-browser .playlist-list button:hover,.zest-browser .playlist-list button.selected-group{background:#e7bd5814;color:var(--gold)}
+.zest-browser .playlist-list button small{color:#8e8e87;font-size:9px}
+.zest-browser .channel-panel{padding:14px;background:var(--panel);border:1px solid var(--line);border-radius:11px;display:flex;flex-direction:column;overflow:hidden}
+.zest-browser .channel-search-wrap{padding:10px 0 7px}
+.zest-browser .channel-search{margin:0}
+.zest-browser .channel-list{overflow:auto;max-height:none;flex:1}
+.zest-browser .channel-list>button{padding:8px 7px}
+.zest-browser .channel-list>button.selected-channel{background:#e7bd5818;border:1px solid #e7bd5833}
+.zest-browser .channel-more{width:100%;margin-top:8px;justify-content:center;font-size:10px;padding:9px}
+.zest-footer{border-top:1px solid var(--line);padding:22px 0;display:flex;gap:12px;align-items:center;color:#777;font-size:10px}
+.zest-footer strong{color:var(--gold);letter-spacing:2px}
+.zest-footer span{margin-left:auto;text-align:right}
+@media(max-width:900px){.zest-browser{grid-template-columns:1fr}.zest-browser .playlist-panel,.zest-browser .channel-panel{min-height:260px;max-height:420px}.zest-intro-mark{width:135px;height:135px;margin-right:0}.zest-intro-mark span{font-size:68px}}
+@media(max-width:640px){.zest-content{padding-top:12px}.zest-intro{min-height:175px;padding:21px 17px;margin:8px 0 14px}.zest-intro h1{font-size:36px;margin:10px 0}.zest-intro p{font-size:11px;max-width:245px}.zest-intro-mark{width:88px;height:88px}.zest-intro-mark span{font-size:46px}.zest-intro-mark small{font-size:6px;letter-spacing:1px}.zest-ad{gap:8px;padding:8px}.zest-ad strong{font-size:10px}.zest-ad a{font-size:9px;padding:7px}.zest-player-heading{padding:11px}.zest-player-heading h2{font-size:15px}.zest-viewer-badge{font-size:9px;padding:6px}.zest-player-footer{align-items:flex-start;flex-direction:column;gap:7px}.zest-player-tools{gap:10px}.zest-browser .playlist-panel,.zest-browser .channel-panel{min-height:230px;max-height:380px}.zest-catalog-title h2{font-size:21px}.zest-footer{align-items:flex-start;flex-direction:column}.zest-footer span{margin:0;text-align:left}}
