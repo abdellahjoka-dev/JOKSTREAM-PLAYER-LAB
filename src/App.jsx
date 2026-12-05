@@ -367,7 +367,7 @@ export default function App() {
     setMode(requestedMode);
     setBusy(true);
     startedAt.current = performance.now();
-    const ext = extensionOf(channel, requestedMode === 'hls' ? 'm3u8' : '');
+    const ext = requestedMode === 'hls' ? 'm3u8' : (requestedMode === 'hls-aac' ? 'ts' : extensionOf(channel));
     const ticketMode = requestedMode === 'hls-aac' ? 'hls-aac' : (requestedMode === 'mpegts' && ext === 'm3u8' ? 'hls' : requestedMode);
     let ticket;
     try { ticket = await api('/api/stream-ticket/' + encodeURIComponent(String(channel.stream_id)) + '?mode=' + encodeURIComponent(ticketMode) + '&ext=' + encodeURIComponent(ext)); }
