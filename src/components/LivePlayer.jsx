@@ -135,7 +135,7 @@ export default function LivePlayer({ channel, p2pEnabled = true, p2pUpload = tru
     video.addEventListener('stalled', onStalled);
     video.addEventListener('playing', onPlaying);
     video.addEventListener('canplay', onCanPlay);
-    video.addEventListener('waiting', () => report('Buffering…'));
+    video.addEventListener('waiting', onWaiting);
     video.controls = false;
     video.playsInline = true;
     video.preload = 'none';
