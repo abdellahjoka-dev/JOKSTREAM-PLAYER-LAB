@@ -14,14 +14,21 @@ const PORT = Number(process.env.PORT || 10000);
 const DIST = path.join(__dirname, 'dist');
 const UPSTREAM = (process.env.TULIPROX_BASE_URL || 'https://jokstream-tuliprox-engine-v6b1.onrender.com').replace(/\/+$/, '');
 const EDGE_ENGINE = (process.env.JOKSTREAM_EDGE_ENGINE_URL || 'https://jokstream-edge-catalog-test.abdonarjah.workers.dev').replace(/\/+$/, '');
-const USER = process.env.JOKSTREAM_LAB_USERNAME || '';
-const PASS = process.env.JOKSTREAM_LAB_PASSWORD || '';
+const USER = process.env.JOKSTREAM_LAB_USERNAME || process.env.TULIPROX_USERNAME || '';
+const PASS = process.env.JOKSTREAM_LAB_PASSWORD || process.env.TULIPROX_PASSWORD || '';
 
 function send(res, status, body, type = 'application/json; charset=utf-8') {
   res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store' });
   res.end(typeof body === 'string' ? body : JSON.stringify(body));
 }
 function credentialsReady() { return Boolean(USER && PASS && UPSTREAM); }
+function safeText(value, limit = 500) {
+  let output = String(value ?? '');
+  for (const secret of [USER, PASS, USER && encodeURIComponent(USER), PASS && encodeURIComponent(PASS)]) {
+    if (secret) output = output.split(secret).join('[redacted]');
+  }
+  return output.replace(/https?:\/\/\S+/gi, '[upstream]').slice(0, limit);
+}
 function xtreamUrl(action) {
   const u = new URL('/player_api.php', UPSTREAM);
   u.searchParams.set('username', USER);
@@ -51,7 +58,7 @@ const EDGE_STREAM_PROXY = process.env.JOKSTREAM_STREAM_SOURCE !== 'direct';
 const BACKUP_UPSTREAMS = String(process.env.TULIPROX_BACKUP_BASE_URL || '').split(',').map(value => value.trim().replace(/\/+$/, '')).filter(Boolean);
 const STREAM_SIGNING_SECRET = process.env.STREAM_SIGNING_SECRET || randomBytes(32).toString('hex');
 const STREAM_TICKET_TTL_SECONDS = 15 * 60;
-const MAX_HLS_SESSIONS = Math.max(1, Number(process.env.MAX_HLS_SESSIONS || 1));
+const MAX_HLS_SESSIONS = Math.max(1, Number(process.env.MAX_HLS_SESSIONS || 2));
 const HLS_SEGMENT_SECONDS = Math.max(2, Math.min(8, Number(process.env.HLS_SEGMENT_SECONDS || 4)));
 const HLS_SESSIONS = new Map();
 const HLS_STARTING = new Map();
@@ -126,7 +133,7 @@ async function fetchCatalogWhenReady(action) {
       });
       const body = await upstream.text();
       if (!upstream.ok) {
-        const error = new Error('Upstream HTTP ' + upstream.status + ' · ' + body.slice(0, 180));
+        const error = new Error('Upstream HTTP ' + upstream.status + ' · ' + safeText(body, 180));
         error.status = upstream.status;
         throw error;
       }
@@ -150,7 +157,7 @@ async function fetchCatalogWhenReady(action) {
       return data;
     } catch (error) {
       lastError = error;
-      catalogStats[action].lastError = String(error?.message || error).slice(0, 220);
+      catalogStats[action].lastError = safeText(error?.message || error, 220);
       if (error?.status && ![429, 502, 503, 504].includes(error.status)) break;
       if (attempt >= CATALOG_RETRY_DELAYS.length) break;
       catalogStats[action].retries += 1;
@@ -167,7 +174,7 @@ async function catalog(res, action) {
       return send(res, 200, data);
     } catch (error) {
       console.error('EDGE_CATALOG_FAILED:', error.message);
-      return send(res, 502, { error: 'Cloudflare Engine catalogue request failed', detail: error.message });
+      return send(res, 502, { error: 'Cloudflare Engine catalogue request failed', detail: safeText(error.message) });
     }
   }
   if (!credentialsReady()) return send(res, 503, { error: 'Tuliprox output credentials are not configured on this test service.' });
@@ -185,7 +192,7 @@ async function catalog(res, action) {
       res.setHeader('x-jokstream-catalog-cache', 'COALESCED');
       return send(res, 200, data);
     } catch (error) {
-      return send(res, 502, { error: 'Tuliprox catalogue request failed', detail: error.message });
+      return send(res, 502, { error: 'Tuliprox catalogue request failed', detail: safeText(error.message) });
     }
   }
   catalogStats[action].miss += 1;
@@ -340,7 +347,7 @@ async function stream(req, res, id, ext) {
     bodyStream.pipe(res);
   } catch (error) {
     if (error?.name === 'AbortError' && res.destroyed) return;
-    if (!res.headersSent) send(res, 502, { error: 'Tuliprox stream proxy failed', detail: error.message });
+    if (!res.headersSent) send(res, 502, { error: 'Tuliprox stream proxy failed', detail: safeText(error.message) });
     else if (!res.destroyed) res.destroy(error);
   }
 }
@@ -365,7 +372,7 @@ async function probeStreamEndpoint(label, target) {
       if (!first.done && first.value) {
         firstChunkBytes = first.value.byteLength;
         if (!response.ok && /json|text|xml/i.test(contentType)) {
-          detail = new TextDecoder().decode(first.value.slice(0, 512)).replace(/[\r\n\t]+/g, ' ').slice(0, 300);
+          detail = safeText(new TextDecoder().decode(first.value.slice(0, 512)).replace(/[\r\n\t]+/g, ' '), 300);
         }
       }
     }
@@ -379,7 +386,7 @@ async function probeStreamEndpoint(label, target) {
     else classification = 'HTTP_' + status;
     return { path: label, status, ok: response.ok, classification, elapsedMs: Date.now() - started, contentType, firstChunkBytes, detail: detail || undefined };
   } catch (error) {
-    const message = String(error?.message || error).slice(0, 240);
+    const message = safeText(error?.message || error, 240);
     return {
       path: label, status: 0, ok: false,
       classification: /timeout|abort/i.test(message) ? 'PROBE_TIMEOUT' : 'FETCH_FAILED',
@@ -541,7 +548,7 @@ async function streamHls(req, res, id, fileName, url) {
     source.pipe(res);
   } catch (error) {
     const status = Number(error?.status) || 502;
-    if (!res.headersSent) send(res, status, { error: 'hls_transcode_failed', detail: String(error?.message || error).slice(0, 500) });
+    if (!res.headersSent) send(res, status, { error: 'hls_transcode_failed', detail: safeText(error?.message || error, 500) });
     if (session && !session.cleaned && (status === 502 || status === 504)) void cleanupHlsSession(session);
   }
 }
@@ -576,7 +583,7 @@ async function streamAac(req, res, id, ext) {
     input?.destroy();
     try { ffmpeg?.kill('SIGKILL'); } catch {}
     console.error('AAC_TRANSCODE_FAILED:', JSON.stringify({ channel: id, status, error, detail: (detail || stderrText).slice(-1200) }));
-    if (!res.headersSent && !res.destroyed) send(res, status, { error, detail: (detail || stderrText).slice(-1200) });
+    if (!res.headersSent && !res.destroyed) send(res, status, { error, detail: safeText((detail || stderrText).slice(-1200), 1200) });
     else if (!res.destroyed) res.destroy(new Error(error));
   };
 
@@ -709,15 +716,16 @@ const server = http.createServer(async (req, res) => {
     const requestedExt = String(url.searchParams.get('ext') || 'ts').toLowerCase().replace(/^\./, '');
     if (!['mpegts','hls','aac-transcode','hls-aac'].includes(mode)) return send(res, 400, { error: 'unsupported_stream_mode' });
     const ext = mode === 'hls' ? 'm3u8' : (['ts','m3u8','mp4'].includes(requestedExt) ? requestedExt : 'ts');
-    const { token, expiresAt } = issueStreamToken(id, mode, ext), encoded = encodeURIComponent(token);
-    const streamUrl = mode === 'hls-aac'
+    const resolvedMode = mode === 'mpegts' && ext === 'm3u8' ? 'hls' : mode;
+    const { token, expiresAt } = issueStreamToken(id, resolvedMode, ext), encoded = encodeURIComponent(token);
+    const streamUrl = resolvedMode === 'hls-aac'
       ? '/stream-hls/' + id + '/index.m3u8?ext=' + ext + '&token=' + encoded
-      : mode === 'aac-transcode'
+      : resolvedMode === 'aac-transcode'
         ? '/stream-aac/' + id + '.' + ext + '?token=' + encoded
-        : mode === 'hls'
+        : resolvedMode === 'hls'
           ? '/stream/' + id + '.m3u8?token=' + encoded
           : '/stream/' + id + '.' + ext + '?token=' + encoded;
-    return send(res, 200, { url: streamUrl, mode, expiresAt });
+    return send(res, 200, { url: streamUrl, mode: resolvedMode, expiresAt });
   }
   if (url.pathname === '/api/edge-diagnostics') {
     const paths = ['/health', '/api/v1/live/categories', '/api/v1/live/items?page=1&limit=10'];
