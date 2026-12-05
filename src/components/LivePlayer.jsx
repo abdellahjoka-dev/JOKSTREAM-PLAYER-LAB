@@ -22,7 +22,6 @@ export default function LivePlayer({ channel, p2pEnabled = false, p2pUpload = fa
     setAttempt(0);
     setReady(false);
     setStarted(false);
-    adOpened.current = false;
   }, [channel?.id]);
 
   const startPlayback = () => {
