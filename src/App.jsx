@@ -101,6 +101,8 @@ export default function App() {
   const [session, setSession] = useState({ plays: 0, errors: 0, stalls: 0, recoveries: 0, waitingEvents: 0, bufferingSeconds: 0, startedAt: '—' });
   const [lastUpdated, setLastUpdated] = useState('—');
   const [busy, setBusy] = useState(false);
+  const [diagnosticBusy, setDiagnosticBusy] = useState(false);
+  const [lastStreamDiagnostic, setLastStreamDiagnostic] = useState(null);
 
   const log = (message, level = 'info') => {
     const entry = { time: now(), message, level };
@@ -136,11 +138,15 @@ export default function App() {
     const attempt = recoveryAttempts.current + 1;
     recoveryAttempts.current = attempt;
     const wait = retryDelays[attempt - 1];
-    const warming = /502|503|504|HttpStatusCodeInvalid|upstream|gateway/i.test(String(reason));
+    const recoveryReason = String(reason);
+    const warming = /\\b(?:502|503|504)\\b|gateway timeout|upstream unavailable|connection reset|econnreset|etimedout/i.test(recoveryReason);
+    const rejected = /\\b(?:400|401|403|404|405|416)\\b/.test(recoveryReason);
     log('AUTO RECOVERY SCHEDULED · attempt ' + attempt + '/' + retryDelays.length + ' in ' + (wait / 1000) + 's · ' + reason, 'warn');
     setStatus(warming
-      ? 'Tuliprox is waking / rebuilding its catalogue · retry ' + attempt + '/' + retryDelays.length + '…'
-      : 'Connection recovery · attempt ' + attempt + '/' + retryDelays.length + '…');
+      ? 'Upstream / gateway temporarily unavailable · retry ' + attempt + '/' + retryDelays.length + '…'
+      : rejected
+        ? 'Source rejected this channel request · retry ' + attempt + '/' + retryDelays.length + '…'
+        : 'Connection recovery · attempt ' + attempt + '/' + retryDelays.length + '…');
     recoveryTimer.current = setTimeout(() => {
       recoveryTimer.current = null;
       if (manualStop.current) return;
@@ -294,6 +300,31 @@ export default function App() {
       readyState: ['Nothing', 'Metadata', 'Current data', 'Future data', 'Enough data'][video.readyState] || String(video.readyState),
       currentSrc: video.currentSrc ? new URL(video.currentSrc).pathname : '—'
     }));
+  }
+
+  async function diagnoseSelectedStream() {
+    if (!selected || diagnosticBusy) return;
+    setDiagnosticBusy(true);
+    setStatus('Comparing direct Tuliprox and Cloudflare Worker paths…');
+    log('STREAM DIAGNOSTIC STARTED · channel=' + selected.stream_id);
+    try {
+      const result = await api('/api/stream-diagnostic/' + encodeURIComponent(String(selected.stream_id)));
+      setLastStreamDiagnostic(result);
+      log('DIRECT TULIPROX · ' + result.directTuliprox.classification + ' · HTTP ' + result.directTuliprox.status + ' · ' + result.directTuliprox.firstChunkBytes + ' bytes · ' + result.directTuliprox.elapsedMs + ' ms',
+        result.directTuliprox.firstChunkBytes > 0 ? 'info' : 'warn');
+      log('CLOUDFLARE WORKER · ' + result.cloudflareWorker.classification + ' · HTTP ' + result.cloudflareWorker.status + ' · ' + result.cloudflareWorker.firstChunkBytes + ' bytes · ' + result.cloudflareWorker.elapsedMs + ' ms',
+        result.cloudflareWorker.firstChunkBytes > 0 ? 'info' : 'warn');
+      if (result.directTuliprox.detail) log('DIRECT RESPONSE DETAIL · ' + result.directTuliprox.detail, 'warn');
+      if (result.cloudflareWorker.detail) log('WORKER RESPONSE DETAIL · ' + result.cloudflareWorker.detail, 'warn');
+      log('STREAM DIAGNOSIS · ' + result.comparison, 'info');
+      setStatus('Stream diagnosis · ' + result.comparison.replaceAll('_', ' '));
+    } catch (error) {
+      const message = error?.message || String(error);
+      setStatus('Stream diagnosis failed · ' + message);
+      log('STREAM DIAGNOSTIC FAILED · ' + message, 'error');
+    } finally {
+      setDiagnosticBusy(false);
+    }
   }
 
   async function play(channel, requestedMode = 'mpegts', isRecovery = false) {
@@ -509,6 +540,7 @@ export default function App() {
       'Roadmap: Phase 4 catalogue caching/request coalescing · Phase 5 distribution and scaling · Phase 6 optional P2P and stress testing',
       'Catalogue cache: IndexedDB local snapshot with background refresh; duplicate in-flight GETs coalesced in the browser; server-side upstream cache enabled.',
       'Server catalogue diagnostics: ' + serverDiagnostics,
+      'Last direct-vs-Worker stream diagnostic: ' + (lastStreamDiagnostic ? JSON.stringify(lastStreamDiagnostic) : 'Not run'),
       'Last catalogue update: ' + lastUpdated,
       'Selected channel: ' + (selected?.name || 'None') + ' · ID ' + (selected?.stream_id || '—'),
       'Playback mode: ' + mode,
@@ -574,6 +606,7 @@ export default function App() {
       <div className="selected-channel"><b>{selected?.name || 'No channel selected'}</b><span>{selected ? 'ID ' + selected.stream_id + ' · ' + chosenExtension.toUpperCase() : 'Choose a channel from the catalogue'}</span></div>
       <div className="lab-actions">
         <button disabled={!selected || busy} onClick={() => play(selected, 'mpegts')}>▶ Test MPEG-TS</button>
+        <button className="report-button" disabled={!selected || diagnosticBusy} onClick={diagnoseSelectedStream}>{diagnosticBusy ? 'Diagnosing…' : 'Diagnose Source / Worker'}</button>
         <button className="hls-button" disabled={!selected || busy} onClick={() => play(selected, 'hls')}>Test HLS</button>
         <button className="aac-button" disabled={!selected || busy} onClick={() => play(selected, 'aac-transcode')}>♫ AAC Audio Transcode</button>
         <button className="stop-button" onClick={() => { stop(); recoveryAttempts.current = 0; setMode('idle'); modeRef.current = 'idle'; setStatus('Playback stopped'); log('PLAYBACK STOPPED'); }}>Stop</button>
