@@ -139,8 +139,7 @@ export default function App() {
       const unique = [...new Map(normalized.map(row => [row.id, row])).values()]
         .sort((a,b) => a.categoryName.localeCompare(b.categoryName) || a.name.localeCompare(b.name));
       setChannels(unique);
-      setGroups(['All channels', ...categoryNames]);
-      setSelectedGroup(current => current === 'All channels' || categoryNames.includes(current) ? current : 'All channels');
+      setSelectedGroup(current => PLAYLIST_ORDER.includes(current) ? current : 'All channels');
       setStatus('Connected · ' + unique.length.toLocaleString() + ' channels available');
     } catch (exception) {
       const reason = exception?.message || 'Unknown connection error';
@@ -168,7 +167,9 @@ export default function App() {
     );
     return result.sort((a,b) => sortMode === 'za'
       ? b.name.localeCompare(a.name)
-      : a.name.localeCompare(b.name));
+      : sortMode === 'az'
+        ? a.name.localeCompare(b.name)
+        : compareFeatured(a,b));
   }, [channels, selectedGroup, search, sortMode]);
 
   const selectChannel = channel => {
@@ -203,27 +204,6 @@ export default function App() {
     </header>
 
     <main className="main-content" id="live">
-      <section className="welcome-band">
-        <div className="welcome-copy">
-          <div className="kicker"><span className="kicker-line"/> THE LIVE EXPERIENCE</div>
-          <h1>Every moment.<br/><em>One destination.</em></h1>
-          <p>Discover live channels and settle into the action, wherever you watch.</p>
-          <div className="welcome-meta"><span><ShieldCheck size={15}/> No account required</span><span><Wifi size={15}/> Adaptive playback</span><span><Globe2 size={15}/> Multi-device ready</span></div>
-        </div>
-        <div className="welcome-art" aria-hidden="true">
-          <div className="art-ring ring-one"/><div className="art-ring ring-two"/><div className="art-ring ring-three"/>
-          <div className="art-core"><RadioTower size={42}/><b>Z</b><small>LIVE SIGNAL</small></div>
-          <span className="art-caption">STREAM WITHOUT LIMITS</span>
-        </div>
-      </section>
-
-      {adVisible && <aside className="sponsor-strip">
-        <div className="sponsor-label">SPONSORED</div>
-        <div className="sponsor-copy"><strong>Discover more entertainment</strong><span>Featured partner placement</span></div>
-        <a href={AD_URL} target="_blank" rel="noopener noreferrer">Explore offer <ChevronRight size={15}/></a>
-        <button onClick={() => setAdVisible(false)} aria-label="Dismiss sponsored placement"><X size={15}/></button>
-      </aside>}
-
       <section className="player-section" ref={playerRef}>
         <div className="section-heading player-heading">
           <div><div className="section-overline"><span className="live-pulse"/> NOW PLAYING</div><h2>{active?.name || 'Choose your channel'}</h2><p>{active?.categoryName || 'Your selected live stream will appear here'}</p></div>
@@ -283,6 +263,13 @@ export default function App() {
         {loading && <div className="catalog-progress"><span className="progress-spinner"/><span>Loading channel catalogue · {progress.loaded.toLocaleString()} / {progress.total.toLocaleString()}</span></div>}
         {error && <div className="catalog-error"><ShieldCheck size={18}/><div><strong>Channels could not be refreshed</strong><span>{error}</span></div><button onClick={() => loadCatalog(true)}>Try again</button></div>}
       </section>
+
+      {adVisible && <aside className="sponsor-strip">
+        <div className="sponsor-label">SPONSORED</div>
+        <div className="sponsor-copy"><strong>Discover more entertainment</strong><span>Featured partner placement</span></div>
+        <a href={AD_URL} target="_blank" rel="noopener noreferrer">Explore offer <ChevronRight size={15}/></a>
+        <button onClick={() => setAdVisible(false)} aria-label="Dismiss sponsored placement"><X size={15}/></button>
+      </aside>}
 
       <footer className="site-footer"><div className="footer-brand"><span className="brand-symbol">Z</span><strong>ZEST LIVE</strong></div><span>Independent live streaming experience · Channel availability depends on the source and your network.</span><span className="footer-status"><i/> SERVICE READY</span></footer>
     </main>
