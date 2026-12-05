@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Tv } from 'lucide-react';
+import { Tv, Play } from 'lucide-react';
 import './LivePlayer.css';
 
 const isAppleMobile = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+const AD_URL = 'https://asiafilm.org/4/a1fe867df81b1ed0dba6d915dd30c1d2';
 
 export default function LivePlayer({ channel, p2pEnabled = false, p2pUpload = false, onStatus }) {
   const videoRef = useRef(null);
@@ -12,8 +13,33 @@ export default function LivePlayer({ channel, p2pEnabled = false, p2pUpload = fa
   const [attempt, setAttempt] = useState(0);
   const [p2pPeers, setP2pPeers] = useState(0);
   const [bytes, setBytes] = useState({ down: 0, up: 0 });
+  const [ready, setReady] = useState(false);
+  const [started, setStarted] = useState(false);
+  const adOpened = useRef(false);
 
-  useEffect(() => { setMode('hls-aac'); setAttempt(0); }, [channel?.id]);
+  useEffect(() => {
+    setMode('hls-aac');
+    setAttempt(0);
+    setReady(false);
+    setStarted(false);
+    adOpened.current = false;
+  }, [channel?.id]);
+
+  const startPlayback = () => {
+    const video = videoRef.current;
+    if (!video || !ready) return;
+    if (!adOpened.current) {
+      adOpened.current = true;
+      // Open the sponsor only from the visitor's explicit Play gesture.
+      // It never replaces or navigates the Zest tab.
+      const adWindow = window.open(AD_URL, '_blank', 'noopener,noreferrer');
+      try { adWindow?.blur(); window.focus(); } catch {}
+    }
+    video.play().then(() => setStarted(true)).catch(() => {
+      setStarted(false);
+      onStatus?.('Tap Play again when the stream is ready.');
+    });
+  };
 
   useEffect(() => {
     const video = videoRef.current;
@@ -56,11 +82,14 @@ export default function LivePlayer({ channel, p2pEnabled = false, p2pUpload = fa
     const onPlaying = () => {
       clearTimeout(stalledTimer);
       recoveryCount = 0;
+      setStarted(true);
       report('Playing · ' + mode.toUpperCase());
     };
+    const onCanPlay = () => setReady(true);
     video.addEventListener('error', onVideoError);
     video.addEventListener('stalled', onStalled);
     video.addEventListener('playing', onPlaying);
+    video.addEventListener('canplay', onCanPlay);
     video.addEventListener('waiting', () => report('Buffering…'));
     video.controls = true;
     video.playsInline = true;
@@ -103,12 +132,10 @@ export default function LivePlayer({ channel, p2pEnabled = false, p2pUpload = fa
           });
           engine.attachMediaElement(video);
           engine.load();
-          engine.play().catch(() => report('Tap Play to start video and sound.'));
         } else if (video.canPlayType('application/vnd.apple.mpegurl') && isAppleMobile) {
           report('Native HLS · iPhone / Safari compatibility');
           video.src = source;
           video.load();
-          video.play().catch(() => report('Tap Play to start HLS.'));
         } else {
           const HlsModule = await import('hls.js');
           const Hls = HlsModule.default;
@@ -142,13 +169,12 @@ export default function LivePlayer({ channel, p2pEnabled = false, p2pUpload = fa
             });
             engine.loadSource(source);
             engine.attachMedia(video);
-            engine.on(Hls.Events.MANIFEST_PARSED, () => video.play().catch(() => report('Tap Play to start HLS.')));
+            engine.on(Hls.Events.MANIFEST_PARSED, () => setReady(true));
             report(p2pEnabled ? 'HLS + optional P2P · HTTP fallback enabled' : 'HLS compatibility playback');
           } else {
             report('Using native HLS playback');
             video.src = source;
             video.load();
-            video.play().catch(() => report('Tap Play to start HLS.'));
           }
         }
       } catch (error) {
@@ -163,6 +189,7 @@ export default function LivePlayer({ channel, p2pEnabled = false, p2pUpload = fa
       video.removeEventListener('error', onVideoError);
       video.removeEventListener('stalled', onStalled);
       video.removeEventListener('playing', onPlaying);
+      video.removeEventListener('canplay', onCanPlay);
       cleanup();
     };
   }, [channel?.id, mode, attempt, p2pEnabled, p2pUpload, onStatus]);
@@ -202,7 +229,12 @@ export default function LivePlayer({ channel, p2pEnabled = false, p2pUpload = fa
     </div>;
   }
   return <div className="jok-live-player zest-live-player">
-    <video ref={videoRef} controls playsInline preload="none"/>
+    <video ref={videoRef} controls={started} playsInline preload="none"/>
+    {!started && <button className="zest-start-overlay" type="button" onClick={startPlayback} disabled={!ready}>
+      <span className="zest-start-icon"><Play size={24} fill="currentColor"/></span>
+      <strong>{ready ? 'PLAY CHANNEL' : 'PREPARING STREAM…'}</strong>
+      <small>{ready ? 'The stream will stay on this page' : 'Please wait for the stream to connect'}</small>
+    </button>}
     <div className="jok-live-player-actions">
       <span role="status">{status}</span>
       <div className="zest-player-action-buttons">
