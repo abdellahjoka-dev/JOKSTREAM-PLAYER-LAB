@@ -247,6 +247,7 @@ async function catalogPage(res, url) {
       source: 'tuliprox-direct'
     });
   } catch (error) {
+    console.error('ZEST_CATALOG_FAILURE:', safeText(error?.message || error, 300));
     return send(res, error?.status || 502, { ok: false, error: 'live_catalog_unavailable', detail: safeText(error?.message || error, 300) });
   }
 }
