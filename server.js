@@ -819,7 +819,7 @@ const server = http.createServer(async (req, res) => {
             : 'WORKER_REACHABLE_BUT_API_ERROR')
       : 'WORKER_CONNECTION_FAILED';
     return send(res, 200, {
-      service: 'JOKSTREAM LIVE → Cloudflare Engine diagnostic',
+      service: 'ZEST LIVE → Cloudflare Engine diagnostic',
       checkedAt: new Date().toISOString(),
       diagnosis,
       workerHealth: {
