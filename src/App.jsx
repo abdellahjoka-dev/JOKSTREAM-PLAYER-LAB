@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Radio, Search, Play, RefreshCw, Users, MessageCircle, Menu, X, Tv, Wifi, ShieldCheck } from 'lucide-react';
+import { Search, Play, RefreshCw, Users, MessageCircle, Menu, X, Tv, Wifi, ShieldCheck } from 'lucide-react';
 import LivePlayer from './components/LivePlayer.jsx';
 import ChatRoom from './components/ChatRoom.jsx';
 
@@ -104,13 +104,13 @@ export default function App() {
   return <div className="app-shell zest-shell">
     <header className="topbar">
       <a className="brand zest-brand" href="/" aria-label="Zest home"><span className="brand-mark">Z</span><span>ZEST<span>LIVE</span></span></a>
-      <nav className="desktop-nav"><button className="active"><Radio size={17}/> Live TV</button><span className="zest-live-pill"><i/> LIVE</span></nav>
+      <nav className="desktop-nav"><button className="active"><Tv size={17}/> Live TV</button><span className="zest-live-pill"><i/> LIVE</span></nav>
       <div className="top-actions">
         <label className="searchbox"><Search size={17}/><input value={search} onChange={e => { setSearch(e.target.value); setVisibleLimit(250); }} placeholder="Search channels"/></label>
         <button className="mobile-menu" onClick={() => setMenuOpen(v => !v)} aria-label="Menu">{menuOpen ? <X/> : <Menu/>}</button>
       </div>
     </header>
-    {menuOpen && <nav className="mobile-nav"><button onClick={() => setMenuOpen(false)}><Radio size={18}/> Live TV</button></nav>}
+    {menuOpen && <nav className="mobile-nav"><button onClick={() => setMenuOpen(false)}><Tv size={18}/> Live TV</button></nav>}
     <main className="page-content zest-content">
       <section className="zest-intro">
         <div><span className="eyebrow"><Wifi size={14}/> LIVE BROADCAST</span><h1>Watch live.<br/><em>Stay connected.</em></h1><p>Browse channels, join the live conversation and watch on your phone, tablet or desktop.</p></div>
@@ -139,7 +139,7 @@ export default function App() {
         <div className="zest-catalog-title"><div><span className="eyebrow">CHANNEL GUIDE</span><h2>Live channels <small>{filtered.length.toLocaleString()}</small></h2></div><button className="icon-button" onClick={() => loadCatalog(true)} disabled={loading} aria-label="Refresh channels"><RefreshCw size={17} className={loading ? 'spin' : ''}/></button></div>
         <div className="zest-browser">
           <aside className="playlist-panel"><div className="zest-panel-title"><h3>PLAYLISTS</h3><span>{groups.length - 1}</span></div><div className="playlist-list">{groups.map(group => <button key={group} className={selectedGroup === group ? 'selected-group' : ''} onClick={() => { setSelectedGroup(group); setVisibleLimit(250); }}><span>{group === 'All' ? 'All channels' : group}</span><small>{group === 'All' ? channels.length : (groupCounts.get(group) || 0)}</small></button>)}</div></aside>
-          <aside className="channel-panel channel-panel-browser"><div className="zest-panel-title"><h3>CHANNELS</h3><span>{filtered.length}</span></div><div className="channel-search-wrap"><label className="channel-search"><Search size={16}/><input value={search} onChange={e => { setSearch(e.target.value); setVisibleLimit(250); }} placeholder="Search in this playlist"/></label></div><div className="channel-list">{filtered.slice(0, 500).map(channel => <button key={channel.id} className={active?.id === channel.id ? 'selected-channel' : ''} onClick={() => openChannel(channel)}><span className="channel-logo">{channel.logo ? <img src={channel.logo} loading="lazy" referrerPolicy="no-referrer" onError={e => { e.currentTarget.style.display = 'none'; }}/> : <Radio size={18}/>}</span><span>{channel.name}<small>{channel.categoryName}</small></span><Play size={15}/></button>)}{filtered.length > visibleLimit && <button className="outline-button channel-more" onClick={() => setVisibleLimit(value => value + 250)}>Show more channels ({filtered.length - visibleLimit} remaining)</button>}</div></aside>
+          <aside className="channel-panel channel-panel-browser"><div className="zest-panel-title"><h3>CHANNELS</h3><span>{filtered.length}</span></div><div className="channel-search-wrap"><label className="channel-search"><Search size={16}/><input value={search} onChange={e => { setSearch(e.target.value); setVisibleLimit(250); }} placeholder="Search in this playlist"/></label></div><div className="channel-list">{filtered.slice(0, 500).map(channel => <button key={channel.id} className={active?.id === channel.id ? 'selected-channel' : ''} onClick={() => openChannel(channel)}><span className="channel-logo">{channel.logo ? <img src={channel.logo} loading="lazy" referrerPolicy="no-referrer" onError={e => { e.currentTarget.style.display = 'none'; }}/> : <Tv size={18}/>}</span><span>{channel.name}<small>{channel.categoryName}</small></span><Play size={15}/></button>)}{filtered.length > visibleLimit && <button className="outline-button channel-more" onClick={() => setVisibleLimit(value => value + 250)}>Show more channels ({filtered.length - visibleLimit} remaining)</button>}</div></aside>
         </div>
         {loading && <div className="loading"><span className="spin">◌</span> Loading {progress.loaded.toLocaleString()} / {progress.total.toLocaleString()} channels…</div>}
         {error && <div className="notice"><ShieldCheck size={17}/><span>{error}</span><button className="outline-button" onClick={() => loadCatalog(true)}>Retry</button></div>}
