@@ -9,7 +9,7 @@ import ChatRoom from './components/ChatRoom.jsx';
 
 const PAGE_SIZE = 500;
 const PLAYLIST_ORDER = ['All channels', 'USA News', 'US & UK', 'Sports', 'Countries', 'Other'];
-const OTT_RE = /netflix|amazon prime|prime video|disney\\+?|hbo|max originals|apple tv|paramount|peacock|crunchyroll|vod|movie|movies|series|cinema/i;
+const OTT_RE = /netflix|amazon prime|prime video|disney\+?|hbo|max originals|apple tv|paramount|peacock|crunchyroll|vod|movie|movies|series|cinema/i;
 const NEWS_RE = /news|cnn|fox news|msnbc|abc news|cbs news|nbc news|sky news|bbc news|newsmax|bloomberg|cnbc|al jazeera english/i;
 const US_NEWS_RE = /cnn|fox news|msnbc|abc news|cbs news|nbc news|newsmax|bloomberg|cnbc|usa|united states|america/i;
 const ENGLISH_RE = /bbc|sky|itv|channel 4|channel 5|uk|united kingdom|british|usa|us tv|american|abc|cbs|nbc|fox|pbs|pluto/i;
@@ -18,8 +18,8 @@ function playlistFor(channel) {
   const value = (channel.name + ' ' + channel.categoryName).toLowerCase();
   if (OTT_RE.test(value)) return 'Other';
   if (NEWS_RE.test(value)) return US_NEWS_RE.test(value) ? 'USA News' : 'US & UK';
-  if (ENGLISH_RE.test(value)) return 'US & UK';
   if (SPORTS_RE.test(value)) return 'Sports';
+  if (ENGLISH_RE.test(value)) return 'US & UK';
   return 'Countries';
 }
 function featuredRank(channel) {
@@ -138,8 +138,6 @@ export default function App() {
       }).filter(row => row.id && !ADULT.test([row.name, row.categoryName].join(' ')));
       const unique = [...new Map(normalized.map(row => [row.id, row])).values()]
         .sort((a,b) => a.categoryName.localeCompare(b.categoryName) || a.name.localeCompare(b.name));
-      const categoryNames = [...new Set(unique.map(row => row.categoryName).filter(Boolean))]
-        .sort((a,b) => a.localeCompare(b));
       setChannels(unique);
       setGroups(['All channels', ...categoryNames]);
       setSelectedGroup(current => current === 'All channels' || categoryNames.includes(current) ? current : 'All channels');
