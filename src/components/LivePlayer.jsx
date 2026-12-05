@@ -5,7 +5,7 @@ import './LivePlayer.css';
 const isAppleMobile = /iPhone|iPad|iPod/i.test(navigator.userAgent);
 const AD_SMARTLINK = 'https://asiafilm.org/4/a1fe867df81b1ed0dba6d915dd30c1d2';
 
-export default function LivePlayer({ channel, p2pEnabled = false, p2pUpload = false, onStatus }) {
+export default function LivePlayer({ channel, p2pEnabled = true, p2pUpload = true, viewerCount = 0, onStatus }) {
   const videoRef = useRef(null);
   const telemetryClientId = useRef(globalThis.crypto?.randomUUID?.() || ('zest-' + Math.random().toString(36).slice(2) + Date.now()));
   const [mode, setMode] = useState('hls-aac');
@@ -15,12 +15,27 @@ export default function LivePlayer({ channel, p2pEnabled = false, p2pUpload = fa
   const [bytes, setBytes] = useState({ down: 0, up: 0 });
   const [ready, setReady] = useState(false);
   const [started, setStarted] = useState(false);
+  const [p2pActive, setP2pActive] = useState(false);
+  const viewerCountRef = useRef(viewerCount);
+  const p2pUploadRef = useRef(p2pUpload);
+  const p2pEngineRef = useRef(null);
+  const p2pTimerRef = useRef(null);
+  const playingRef = useRef(false);
+  const stableSinceRef = useRef(0);
+  const p2pActiveRef = useRef(false);
+
+  useEffect(() => { viewerCountRef.current = viewerCount; }, [viewerCount]);
+  useEffect(() => { p2pUploadRef.current = p2pUpload; }, [p2pUpload]);
 
   useEffect(() => {
     setMode('hls-aac');
     setAttempt(0);
     setReady(false);
     setStarted(false);
+    setP2pActive(false);
+    p2pActiveRef.current = false;
+    playingRef.current = false;
+    stableSinceRef.current = 0;
   }, [channel?.id]);
 
   const startPlayback = () => {
@@ -78,14 +93,40 @@ export default function LivePlayer({ channel, p2pEnabled = false, p2pUpload = fa
         setAttempt(value => value + 1);
       }, wait);
     };
-    const onVideoError = () => recover('Playback interrupted');
+    const disableP2P = () => {
+      try {
+        p2pEngineRef.current?.applyDynamicConfig?.({
+          isP2PDisabled: true,
+          isP2PUploadDisabled: true
+        });
+      } catch {}
+      p2pActiveRef.current = false;
+      setP2pActive(false);
+    };
+    const onVideoError = () => {
+      playingRef.current = false;
+      stableSinceRef.current = 0;
+      disableP2P();
+      recover('Playback interrupted');
+    };
     const onStalled = () => {
+      playingRef.current = false;
+      stableSinceRef.current = 0;
+      disableP2P();
       clearTimeout(stalledTimer);
       stalledTimer = setTimeout(() => recover('Stream stalled'), 18000);
+    };
+    const onWaiting = () => {
+      playingRef.current = false;
+      stableSinceRef.current = 0;
+      disableP2P();
+      report('Buffering…');
     };
     const onPlaying = () => {
       clearTimeout(stalledTimer);
       recoveryCount = 0;
+      playingRef.current = true;
+      if (!stableSinceRef.current) stableSinceRef.current = Date.now();
       setStarted(true);
       report('Playing · ' + mode.toUpperCase());
     };
@@ -154,17 +195,65 @@ export default function LivePlayer({ channel, p2pEnabled = false, p2pUpload = fa
                   swarmId: 'zest-hls-live-' + String(channel.id),
                   segmentMemoryStorageLimit: 64,
                   announceTrackers: ['wss://tracker.novage.com.ua', 'wss://tracker.webtorrent.dev', 'wss://tracker.openwebtorrent.com'],
-                  p2pMaxPeers: 4,
-                  mainStream: { p2pMaxPeers: 4, simultaneousP2PDownloads: 2, simultaneousHttpDownloads: 2, isP2PUploadDisabled: !p2pUpload },
-                  secondaryStream: { p2pMaxPeers: 4, simultaneousP2PDownloads: 2, simultaneousHttpDownloads: 2, isP2PUploadDisabled: !p2pUpload }
+                  // Start in HTTP-only mode. P2P is enabled later only after the viewer
+                  // count and local playback/network health both pass the safety gate.
+                  isP2PDisabled: true,
+                  isP2PUploadDisabled: true,
+                  p2pMaxPeers: 2,
+                  mainStream: { isP2PDisabled: true, isP2PUploadDisabled: true, p2pMaxPeers: 2, simultaneousP2PDownloads: 1, simultaneousHttpDownloads: 2, httpDownloadInitialTimeoutMs: 0 },
+                  secondaryStream: { isP2PDisabled: true, isP2PUploadDisabled: true, p2pMaxPeers: 2, simultaneousP2PDownloads: 1, simultaneousHttpDownloads: 2, httpDownloadInitialTimeoutMs: 0 }
                 }, onHlsJsCreated(instance) {
                   const peerEngine = instance.p2pEngine;
+                  p2pEngineRef.current = peerEngine;
                   peerEngine.addEventListener('onPeerConnect', () => setP2pPeers(value => value + 1));
                   peerEngine.addEventListener('onPeerClose', () => setP2pPeers(value => Math.max(0, value - 1)));
                   peerEngine.addEventListener('onChunkDownloaded', (length, sourceType) => {
                     if (sourceType === 'p2p') setBytes(value => ({ ...value, down: value.down + (Number(length) || 0) }));
                   });
                   peerEngine.addEventListener('onChunkUploaded', length => setBytes(value => ({ ...value, up: value.up + (Number(length) || 0) })));
+
+                  if (p2pTimerRef.current) clearInterval(p2pTimerRef.current);
+                  p2pTimerRef.current = setInterval(() => {
+                    const currentVideo = videoRef.current;
+                    if (!currentVideo || !p2pEngineRef.current) return;
+                    let bufferSeconds = 0;
+                    try {
+                      if (currentVideo.buffered.length) {
+                        bufferSeconds = Math.max(0, currentVideo.buffered.end(currentVideo.buffered.length - 1) - currentVideo.currentTime);
+                      }
+                    } catch {}
+                    const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+                    const effectiveType = String(connection?.effectiveType || '').toLowerCase();
+                    const weakNetwork = navigator.onLine === false || Boolean(connection?.saveData) || /^(slow-2g|2g|3g)$/.test(effectiveType);
+                    const memory = Number(navigator.deviceMemory || 4);
+                    const cores = Number(navigator.hardwareConcurrency || 4);
+                    const stablePlayback = playingRef.current && !currentVideo.paused &&
+                      currentVideo.readyState >= 3 && bufferSeconds >= 5 &&
+                      stableSinceRef.current > 0 && Date.now() - stableSinceRef.current >= 12000 &&
+                      !document.hidden;
+                    const enoughViewers = viewerCountRef.current >= 2;
+                    const canUseP2P = enoughViewers && stablePlayback && !weakNetwork;
+                    const peerLimit = Math.min(memory >= 8 ? 24 : memory >= 4 ? 16 : 8,
+                      Math.max(2, Math.ceil(Math.sqrt(Math.max(1, viewerCountRef.current - 1)))));
+                    const hasStrongUpload = !weakNetwork && bufferSeconds >= 8 &&
+                      (connection?.type === 'wifi' ||
+                        (effectiveType === '4g' && Number(connection?.downlink || 0) >= 5) ||
+                        (!connection && memory >= 4 && cores >= 4));
+                    try {
+                      peerEngine.applyDynamicConfig({
+                        isP2PDisabled: !canUseP2P,
+                        isP2PUploadDisabled: !canUseP2P || !p2pUploadRef.current || !hasStrongUpload,
+                        p2pMaxPeers: canUseP2P ? peerLimit : 2,
+                        simultaneousP2PDownloads: canUseP2P ? Math.min(3, Math.max(1, Math.floor(peerLimit / 6) + 1)) : 1,
+                        simultaneousHttpDownloads: 2,
+                        httpDownloadInitialTimeoutMs: 0
+                      });
+                    } catch {}
+                    if (p2pActiveRef.current !== canUseP2P) {
+                      p2pActiveRef.current = canUseP2P;
+                      setP2pActive(canUseP2P);
+                    }
+                  }, 5000);
                 }}
               });
             } else engine = new Hls(config);
@@ -194,6 +283,12 @@ export default function LivePlayer({ channel, p2pEnabled = false, p2pUpload = fa
       video.removeEventListener('stalled', onStalled);
       video.removeEventListener('playing', onPlaying);
       video.removeEventListener('canplay', onCanPlay);
+      video.removeEventListener('waiting', onWaiting);
+      if (p2pTimerRef.current) clearInterval(p2pTimerRef.current);
+      p2pTimerRef.current = null;
+      p2pEngineRef.current = null;
+      p2pActiveRef.current = false;
+      setP2pActive(false);
       cleanup();
     };
   }, [channel?.id, mode, attempt, p2pEnabled, p2pUpload, onStatus]);
@@ -211,7 +306,7 @@ export default function LivePlayer({ channel, p2pEnabled = false, p2pUpload = fa
         channelId: String(channel.id),
         mode,
         status,
-        p2pEnabled,
+        p2pEnabled: p2pActive,
         p2pPeers,
         p2pDownBytes: bytes.down,
         p2pUpBytes: bytes.up,
@@ -224,7 +319,7 @@ export default function LivePlayer({ channel, p2pEnabled = false, p2pUpload = fa
     reportTelemetry();
     const timer = setInterval(reportTelemetry, 5000);
     return () => clearInterval(timer);
-  }, [channel?.id, mode, status, p2pEnabled, p2pPeers, bytes.down, bytes.up]);
+  }, [channel?.id, mode, status, p2pActive, p2pPeers, bytes.down, bytes.up]);
 
   if (!channel?.id) {
     return <div className="jok-live-player zest-live-player zest-player-idle">
