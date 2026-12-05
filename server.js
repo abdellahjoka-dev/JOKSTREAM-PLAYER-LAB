@@ -305,7 +305,7 @@ async function probeStreamEndpoint(label, target) {
       if (!first.done && first.value) {
         firstChunkBytes = first.value.byteLength;
         if (!response.ok && /json|text|xml/i.test(contentType)) {
-          detail = new TextDecoder().decode(first.value.slice(0, 512)).replace(/[\\r\\n\\t]+/g, ' ').slice(0, 300);
+          detail = new TextDecoder().decode(first.value.slice(0, 512)).replace(/[\r\n\t]+/g, ' ').slice(0, 300);
         }
       }
     }
