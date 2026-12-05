@@ -16,12 +16,39 @@ const UPSTREAM = (process.env.TULIPROX_BASE_URL || 'https://jokstream-tuliprox-e
 const EDGE_ENGINE = (process.env.JOKSTREAM_EDGE_ENGINE_URL || 'https://jokstream-edge-catalog-test.abdonarjah.workers.dev').replace(/\/+$/, '');
 const USER = process.env.JOKSTREAM_LAB_USERNAME || process.env.TULIPROX_USERNAME || '';
 const PASS = process.env.JOKSTREAM_LAB_PASSWORD || process.env.TULIPROX_PASSWORD || '';
+const ADMIN_USER = process.env.ZEST_ADMIN_USERNAME || '';
+const ADMIN_PASS = process.env.ZEST_ADMIN_PASSWORD || '';
+const clientTelemetry = new Map();
 
 function send(res, status, body, type = 'application/json; charset=utf-8') {
   res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store' });
   res.end(typeof body === 'string' ? body : JSON.stringify(body));
 }
 function credentialsReady() { return Boolean(USER && PASS && UPSTREAM); }
+function adminAuthorized(req, res) {
+  if (!ADMIN_USER || !ADMIN_PASS) { send(res, 503, { error: 'admin_credentials_not_configured' }); return false; }
+  const header = String(req.headers.authorization || '');
+  const match = header.match(/^Basic\s+(.+)$/i);
+  let suppliedUser = '', suppliedPass = '';
+  try {
+    if (match) {
+      const decoded = Buffer.from(match[1], 'base64').toString('utf8');
+      const split = decoded.indexOf(':');
+      suppliedUser = split >= 0 ? decoded.slice(0, split) : '';
+      suppliedPass = split >= 0 ? decoded.slice(split + 1) : '';
+    }
+  } catch {}
+  const equal = (a, b) => {
+    const left = Buffer.from(String(a)), right = Buffer.from(String(b));
+    return left.length === right.length && timingSafeEqual(left, right);
+  };
+  if (!equal(suppliedUser, ADMIN_USER) || !equal(suppliedPass, ADMIN_PASS)) {
+    res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8', 'www-authenticate': 'Basic realm="Zest private monitor"', 'cache-control': 'no-store' });
+    res.end('Authentication required');
+    return false;
+  }
+  return true;
+}
 function safeText(value, limit = 500) {
   let output = String(value ?? '');
   for (const secret of [USER, PASS, USER && encodeURIComponent(USER), PASS && encodeURIComponent(PASS)]) {
@@ -771,6 +798,64 @@ const mime = { '.js':'text/javascript; charset=utf-8', '.css':'text/css; charset
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
+  if (url.pathname === '/admin' || url.pathname === '/admin/') {
+    if (!adminAuthorized(req, res)) return;
+    return fs.readFile(path.join(DIST, 'admin.html'), (error, data) => {
+      if (error) return send(res, 503, 'Private monitor page is not built yet', 'text/plain; charset=utf-8');
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-robots-tag': 'noindex, nofollow' });
+      res.end(data);
+    });
+  }
+  if (url.pathname === '/api/admin/metrics') {
+    if (!adminAuthorized(req, res)) return;
+    const now = Date.now();
+    for (const [id, item] of clientTelemetry) if (now - item.at > 30000) clientTelemetry.delete(id);
+    const viewers = [...viewerRooms.entries()].map(([channelId, sockets]) => ({ channelId, viewers: sockets.size })).filter(x => x.viewers > 0);
+    const clients = [...clientTelemetry.values()];
+    const freshClients = clients.filter(x => now - x.at <= 15000);
+    return send(res, 200, {
+      service: 'ZEST PRIVATE MONITOR', checkedAt: new Date().toISOString(),
+      uptimeSeconds: Math.round(process.uptime()), memory: process.memoryUsage(),
+      node: process.version, platform: process.platform,
+      providerConfigured: credentialsReady(), ffmpegAvailable: fs.existsSync(FFMPEG_BIN),
+      originRouting: { strategy: BACKUP_UPSTREAMS.length ? 'primary-plus-backups' : 'single-origin', configuredBackups: BACKUP_UPSTREAMS.length, note: 'DNS steering is not active; independent healthy origins and a Cloudflare-managed domain are required.' },
+      viewers: { total: viewers.reduce((sum, x) => sum + x.viewers, 0), channels: viewers },
+      p2p: {
+        clients: freshClients.filter(x => x.p2pEnabled).length,
+        peers: freshClients.reduce((sum, x) => sum + (Number(x.p2pPeers) || 0), 0),
+        downloadedBytes: freshClients.reduce((sum, x) => sum + (Number(x.p2pDownBytes) || 0), 0),
+        uploadedBytes: freshClients.reduce((sum, x) => sum + (Number(x.p2pUpBytes) || 0), 0),
+        telemetryClients: freshClients.length
+      },
+      playback: {
+        clients: freshClients.map(x => ({ channelId: x.channelId, mode: x.mode, status: x.status, p2pEnabled: x.p2pEnabled, p2pPeers: x.p2pPeers, readyState: x.readyState, paused: x.paused, bufferSeconds: x.bufferSeconds, lastSeen: new Date(x.at).toISOString() })),
+        activeProxyStreams: activeStreamStates.size, activeHlsSessions: HLS_SESSIONS.size, activeAacTranscodes,
+        streamTelemetry: { ...streamTelemetry, activeStreams: activeStreamStates.size, currentKBps: Number(streamTelemetry.currentKBps.toFixed(1)) }
+      },
+      chat: { connectedSockets: [...viewerRooms.values()].reduce((sum, room) => sum + room.size, 0), activeChannels: viewers.length, totalMessagesSinceRestart: totalChatMessages },
+      catalogue: Object.fromEntries(Object.entries(catalogStats).map(([key, stats]) => [key, { ...stats, cached: Boolean(catalogCache.get(key)), inFlight: catalogInflight.has(key) }])),
+      hls: { available: fs.existsSync(FFMPEG_BIN), active: HLS_SESSIONS.size, limit: MAX_HLS_SESSIONS, maxAacTranscodes: MAX_AAC_TRANSCODES },
+      sampledAt: new Date().toISOString()
+    });
+  }
+  if (url.pathname === '/api/telemetry' && req.method === 'POST') {
+    let raw = '';
+    try {
+      for await (const chunk of req) { raw += chunk; if (raw.length > 5000) return send(res, 413, { error: 'payload_too_large' }); }
+      const input = JSON.parse(raw || '{}');
+      const id = String(input.clientId || '');
+      if (!/^[a-zA-Z0-9_-]{8,80}$/.test(id)) return send(res, 400, { error: 'invalid_client_id' });
+      clientTelemetry.set(id, {
+        at: Date.now(), channelId: String(input.channelId || '').slice(0, 32),
+        mode: String(input.mode || '').slice(0, 20), status: String(input.status || '').slice(0, 100),
+        p2pEnabled: Boolean(input.p2pEnabled), p2pPeers: Math.max(0, Math.min(20, Number(input.p2pPeers) || 0)),
+        p2pDownBytes: Math.max(0, Number(input.p2pDownBytes) || 0), p2pUpBytes: Math.max(0, Number(input.p2pUpBytes) || 0),
+        readyState: Math.max(0, Math.min(4, Number(input.readyState) || 0)), paused: Boolean(input.paused),
+        bufferSeconds: Math.max(0, Math.min(3600, Number(input.bufferSeconds) || 0))
+      });
+      return send(res, 202, { ok: true });
+    } catch { return send(res, 400, { error: 'invalid_telemetry_payload' }); }
+  }
   if (url.pathname === '/health' || url.pathname === '/healthcheck') {
     return send(res, 200, { service: 'ZEST LIVE', status: 'ok', providerConfigured: credentialsReady(), catalogueSource: 'tuliprox-direct', streamProxy: EDGE_STREAM_PROXY ? 'cloudflare-with-direct-fallback' : 'direct' });
   }
@@ -921,6 +1006,7 @@ const server = http.createServer(async (req, res) => {
 const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 });
 const viewerRooms = new Map();
 const chatRooms = new Map();
+let totalChatMessages = 0;
 const CHAT_TTL_MS = 24 * 60 * 60 * 1000;
 function chatRoom(channelId) {
   if (!chatRooms.has(channelId)) chatRooms.set(channelId, []);
@@ -963,6 +1049,7 @@ wss.on('connection', (client, req, channelId) => {
     if (nickname.length < 2 || !body) { client.send(JSON.stringify({ type: 'error', message: 'Enter a nickname and a message.' })); return; }
     if (Date.now() - client.lastChatAt < 1200) { client.send(JSON.stringify({ type: 'error', message: 'Please wait before sending another message.' })); return; }
     client.lastChatAt = Date.now();
+    totalChatMessages += 1;
     const message = { id: randomBytes(8).toString('hex'), nickname, body, createdAt: new Date().toISOString() };
     const history = chatRoom(channelId); history.push(message);
     chatRooms.set(channelId, history.slice(-100));
