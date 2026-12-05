@@ -356,6 +356,10 @@ export default function App() {
 
   async function play(channel, requestedMode = 'mpegts', isRecovery = false) {
     if (!channel) return;
+    if (requestedMode === 'mpegts' && !mpegts.isSupported()) {
+      log('PLAYER AUTO-FALLBACK · MPEG-TS MSE unavailable; switching to AAC/HLS compatibility');
+      return play(channel, 'hls-aac', isRecovery);
+    }
     stop(false);
     manualStop.current = false;
     if (!isRecovery) recoveryAttempts.current = 0;
@@ -671,8 +675,8 @@ export default function App() {
       <div className="lab-status">{status}</div>
       <div className="selected-channel"><b>{selected?.name || 'No channel selected'}</b><span>{selected ? 'ID ' + selected.stream_id + ' · ' + chosenExtension.toUpperCase() : 'Choose a channel from the catalogue'}</span></div>
       <div className="lab-actions">
-        <button disabled={!selected || busy} onClick={() => play(selected, 'mpegts')}>▶ Test MPEG-TS</button>
-        <button className="report-button" disabled={!selected || diagnosticBusy} onClick={diagnoseSelectedStream}>{diagnosticBusy ? 'Diagnosing…' : 'Diagnose Source / Worker'}</button>
+        <button disabled={!selected || busy} onClick={() => play(selected, 'mpegts')}>▶ Watch · MPEG-TS</button>
+        <button className="report-button" disabled={!selected || diagnosticBusy} onClick={diagnoseSelectedStream}>{diagnosticBusy ? 'Diagnosing…' : 'Test connection'}</button>
         <button className="hls-button" disabled={!selected || busy} onClick={() => play(selected, 'hls')}>HLS Source</button>
         <button className="aac-button" disabled={!selected || busy} onClick={() => play(selected, 'aac-transcode')}>♫ AAC MPEG-TS</button>
         <button className="hls-button" disabled={!selected || busy} onClick={() => play(selected, 'hls-aac')}>iPhone HLS + AAC · P2P</button>
@@ -700,7 +704,7 @@ export default function App() {
         <div className="lab-list">
           {pageChannels.map(channel => (
             <button key={channel.stream_id} className={'lab-channel ' + (selected?.stream_id === channel.stream_id ? 'chosen' : '')}
-              onClick={() => { setSelected(channel); selectedRef.current = channel; setStatus('Selected · ' + channel.name + ' · choose a test mode'); log('CHANNEL SELECTED · ' + channel.stream_id); }}>
+              onClick={() => { setSelected(channel); selectedRef.current = channel; const preferredMode = /iPhone|iPad|iPod/.test(navigator.userAgent) ? 'hls-aac' : 'mpegts'; log('CHANNEL SELECTED · ' + channel.stream_id + ' · automatic mode=' + preferredMode); play(channel, preferredMode); }}>
               <span><b>{channel.name}</b><small>{channel.category_name || 'Live'} · ID {channel.stream_id}</small></span>
               <i>{selected?.stream_id === channel.stream_id ? '●' : '▶'}</i>
             </button>
