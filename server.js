@@ -29,12 +29,31 @@ function safeText(value, limit = 500) {
   }
   return output.replace(/https?:\/\/\S+/gi, '[upstream]').slice(0, limit);
 }
-function xtreamUrl(action) {
-  const u = new URL('/player_api.php', UPSTREAM);
+function xtreamUrl(action, base = UPSTREAM) {
+  const u = new URL('/player_api.php', base);
   u.searchParams.set('username', USER);
   u.searchParams.set('password', PASS);
   u.searchParams.set('action', action);
   return u;
+}
+async function fetchCatalogWithFailover(action) {
+  const bases = [UPSTREAM, ...BACKUP_UPSTREAMS];
+  let lastError;
+  for (let index = 0; index < bases.length; index += 1) {
+    try {
+      const response = await fetch(xtreamUrl(action, bases[index]), {
+        headers: { accept: 'application/json' },
+        signal: AbortSignal.timeout(8000)
+      });
+      if (response.status < 500 || index === bases.length - 1) return response;
+      try { await response.body?.cancel(); } catch {}
+      lastError = new Error('Tuliprox catalogue upstream HTTP ' + response.status);
+    } catch (error) {
+      lastError = error;
+      if (index === bases.length - 1) throw error;
+    }
+  }
+  throw lastError || new Error('No Tuliprox catalogue origin is available');
 }
 const activeStreamStates = new Map();
 let nextStreamTelemetryId = 1;
@@ -127,10 +146,7 @@ async function fetchCatalogWhenReady(action) {
   for (let attempt = 0; attempt <= CATALOG_RETRY_DELAYS.length; attempt += 1) {
     try {
       catalogStats[action].upstreamFetches += 1;
-      const upstream = await fetch(xtreamUrl(action), {
-        headers: { accept: 'application/json' },
-        signal: AbortSignal.timeout(8000)
-      });
+      const upstream = await fetchCatalogWithFailover(action);
       const body = await upstream.text();
       if (!upstream.ok) {
         const error = new Error('Upstream HTTP ' + upstream.status + ' · ' + safeText(body, 180));
