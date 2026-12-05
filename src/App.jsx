@@ -377,7 +377,7 @@ export default function App() {
     }
     const sourcePath = ticket.url;
     const source = new URL(sourcePath, window.location.origin).href;
-    sourceRef.current = sourcePath;
+    sourceRef.current = new URL(sourcePath, window.location.origin).pathname;
     connectPresence(channel.stream_id);
     p2pPeers.current = new Set();
     setP2pStats({ peers: 0, httpDownloaded: 0, p2pDownloaded: 0, p2pUploaded: 0 });
@@ -605,11 +605,11 @@ export default function App() {
       serverDiagnostics = 'request failed: ' + (error?.message || error);
     }
     const report = [
-      'JOKSTREAM PLAYER LAB · DIAGNOSTIC REPORT',
+      'JOKSTREAM LIVE · PLAYBACK DIAGNOSTIC REPORT',
       'Generated: ' + new Date().toISOString(),
       'Catalogue: ' + channels.length + ' channels · ' + categories.length + ' categories',
-      'Upstream: Tuliprox 3.3.216 · catalogue is served from Cloudflare D1; verify current import status in Tuliprox before production promotion.',
-      'Roadmap: Phase 4 catalogue caching/request coalescing · Phase 5 distribution and scaling · Phase 6 optional P2P and stress testing',
+      'Upstream: Tuliprox direct catalogue · stream path uses Cloudflare Worker with direct Tuliprox fallback when enabled.',
+      'Delivery: signed short-lived stream tickets · temporary FFmpeg HLS/AAC · WebSocket presence · optional WebRTC P2P for HLS.',
       'Catalogue cache: IndexedDB local snapshot with background refresh; duplicate in-flight GETs coalesced in the browser; server-side upstream cache enabled.',
       'Server catalogue diagnostics: ' + serverDiagnostics,
       'Last direct-vs-Worker stream diagnostic: ' + (lastStreamDiagnostic ? JSON.stringify(lastStreamDiagnostic) : 'Not run'),
@@ -625,7 +625,7 @@ export default function App() {
       'MPEG-TS supported: ' + mpegts.isSupported(),
       'HLS.js supported: ' + Hls.isSupported(),
       'AAC playback capability: ' + (video?.canPlayType('audio/aac') || 'unknown'),
-      'Auto recovery: up to 6 bounded attempts; retry budget resets after 30 seconds of advancing playback. Stale player errors are ignored. P2P disabled.',
+      'P2P: enabled=' + p2pEnabled + ', uploadAllowed=' + p2pUploadAllowed + ', peers=' + p2pStats.peers + ', viewers=' + liveViewers + ', httpRx=' + p2pStats.httpDownloaded + ', p2pRx=' + p2pStats.p2pDownloaded + ', p2pTx=' + p2pStats.p2pUploaded + '. Weak connections are receive-only. HTTP fallback remains enabled.',
       'Video element: readyState=' + (video?.readyState ?? '—') + ', networkState=' + (video?.networkState ?? '—'),
       '',
       'EVENT LOG (newest first)',
@@ -649,21 +649,10 @@ export default function App() {
       <span className="lab-pill">{loading ? 'CONNECTING' : 'LIVE SERVICE'}</span>
     </header>
 
-    <section className="lab-card progress-card">
-      <div className="lab-section-title"><div><small>TEST ROADMAP · 6 PHASES</small><h2>Verified progress</h2></div><b>PHASE 4 · VALIDATION</b></div>
-      <div className="verified-summary">
-        <div><strong>PASS · Tuliprox and catalogue foundation</strong><span>Latest import reported 76,778 channels · 213 groups · 0 input errors.</span></div>
-        <div><strong>TESTING · Stream proxy and channel reliability</strong><span>One long-running channel test passed earlier; intermittent stalls and upstream HTTP 400 responses still need channel-by-channel validation.</span></div>
-        <div><strong>PASS · Player URL compatibility</strong><span>Stream URLs are resolved against the lab origin for MPEG-TS worker playback.</span></div>
-        <div className="pending-summary"><strong>INTEGRATED ENGINE · TESTING</strong><span>Playback diagnostics, bounded recovery, network monitoring and catalogue caching now share one controlled playback path.</span></div>
-      </div>
-      <div className="phase-track">
-        <div className="phase-item done"><b>01–03</b><span>Playback foundation and diagnostics</span><em>Previously established baseline</em></div>
-        <div className="phase-item current"><b>04 · CURRENT</b><span>Integrated resilience and request optimization</span><em>Recovery · telemetry · IndexedDB · coalescing · cache</em></div>
-        <div className="phase-item"><b>05 · NEXT</b><span>Distribution and scaling</span><em>Load distribution · concurrency controls</em></div>
-        <div className="phase-item"><b>06 · FINAL</b><span>Optional P2P and stress testing</span><em>Peer fallback · endurance · load tests</em></div>
-      </div>
-      <p className="lab-hint">Live stream bytes are never stored in IndexedDB or the catalogue cache. Buffer protection adapts only when the device reports a weak connection; recovery waits for sustained loss of playback progress and is bounded to six attempts. P2P remains disabled.</p>
+    <section className="live-intro">
+      <div><small>DIRECT LIVE CATALOGUE</small><strong>Channels from Tuliprox</strong><span>No D1 sync wait and no permanent video storage.</span></div>
+      <div><small>DEVICE COMPATIBILITY</small><strong>MPEG-TS · AAC · HLS</strong><span>Separate playback paths for browsers and mobile devices.</span></div>
+      <div><small>OPTIONAL PEER DELIVERY</small><strong>WebRTC P2P mesh</strong><span>HLS segments can be shared by viewers; HTTP remains the fallback.</span></div>
     </section>
 
     <section className="lab-card player-card">
