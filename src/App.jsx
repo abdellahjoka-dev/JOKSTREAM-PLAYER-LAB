@@ -8,6 +8,30 @@ import LivePlayer from './components/LivePlayer.jsx';
 import ChatRoom from './components/ChatRoom.jsx';
 
 const PAGE_SIZE = 500;
+const PLAYLIST_ORDER = ['All channels', 'USA News', 'US & UK', 'Sports', 'Countries', 'Other'];
+const OTT_RE = /netflix|amazon prime|prime video|disney\\+?|hbo|max originals|apple tv|paramount|peacock|crunchyroll|vod|movie|movies|series|cinema/i;
+const NEWS_RE = /news|cnn|fox news|msnbc|abc news|cbs news|nbc news|sky news|bbc news|newsmax|bloomberg|cnbc|al jazeera english/i;
+const US_NEWS_RE = /cnn|fox news|msnbc|abc news|cbs news|nbc news|newsmax|bloomberg|cnbc|usa|united states|america/i;
+const ENGLISH_RE = /bbc|sky|itv|channel 4|channel 5|uk|united kingdom|british|usa|us tv|american|abc|cbs|nbc|fox|pbs|pluto/i;
+const SPORTS_RE = /sport|espn|fox sports|sky sports|bein|dazn|tnt sports|eurosport|f1|formula 1|nfl|nba|mlb|nhl|ufc|wwe/i;
+function playlistFor(channel) {
+  const value = (channel.name + ' ' + channel.categoryName).toLowerCase();
+  if (OTT_RE.test(value)) return 'Other';
+  if (NEWS_RE.test(value)) return US_NEWS_RE.test(value) ? 'USA News' : 'US & UK';
+  if (ENGLISH_RE.test(value)) return 'US & UK';
+  if (SPORTS_RE.test(value)) return 'Sports';
+  return 'Countries';
+}
+function featuredRank(channel) {
+  const name = channel.name.toLowerCase();
+  const featured = ['sky news', 'bbc news', 'cnn', 'fox news', 'bbc one', 'bbc two', 'sky showcase', 'itv1', 'abc', 'nbc', 'cbs', 'espn'];
+  const index = featured.findIndex(item => name.includes(item));
+  return index < 0 ? 99 : index;
+}
+function compareFeatured(a, b) {
+  const tier = PLAYLIST_ORDER.indexOf(playlistFor(a)) - PLAYLIST_ORDER.indexOf(playlistFor(b));
+  return tier || featuredRank(a) - featuredRank(b) || a.name.localeCompare(b.name);
+}
 const VISIBLE_STEP = 120;
 const AD_URL = 'https://asiafilm.org/4/a1fe867df81b1ed0dba6d915dd30c1d2';
 const ADULT = /(adult|xxx|porn|porno|erotic|erotica|playboy|brazzers|hustler|dorcel|penthouse|18\\s*\\+|للكبار|للبالغين|اباحي|إباحي|بورنو|بورن|سكس|جنسي|جنسية|عري)/i;
@@ -53,7 +77,7 @@ function focusByDirection(event) {
 
 export default function App() {
   const [channels, setChannels] = useState([]);
-  const [groups, setGroups] = useState([]);
+  const groups = PLAYLIST_ORDER;
   const [selectedGroup, setSelectedGroup] = useState('All channels');
   const [search, setSearch] = useState('');
   const [active, setActive] = useState(null);
@@ -64,7 +88,7 @@ export default function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [viewerCount, setViewerCount] = useState(0);
   const [visibleLimit, setVisibleLimit] = useState(VISIBLE_STEP);
-  const [sortMode, setSortMode] = useState('az');
+  const [sortMode, setSortMode] = useState('featured');
   const [adVisible, setAdVisible] = useState(true);
   const loadLock = useRef(false);
   const playerRef = useRef(null);
@@ -134,14 +158,14 @@ export default function App() {
 
   const counts = useMemo(() => {
     const map = new Map();
-    for (const channel of channels) map.set(channel.categoryName, (map.get(channel.categoryName) || 0) + 1);
+    for (const channel of channels) { const key = playlistFor(channel); map.set(key, (map.get(key) || 0) + 1); }
     return map;
   }, [channels]);
 
   const filtered = useMemo(() => {
     const query = search.trim().toLocaleLowerCase();
     const result = channels.filter(channel =>
-      (selectedGroup === 'All channels' || channel.categoryName === selectedGroup) &&
+      (selectedGroup === 'All channels' || playlistFor(channel) === selectedGroup) &&
       (!query || channel.name.toLocaleLowerCase().includes(query))
     );
     return result.sort((a,b) => sortMode === 'za'
@@ -225,7 +249,7 @@ export default function App() {
         <div className="guide-heading">
           <div><div className="section-overline">EXPLORE THE LINEUP</div><h2>Channel guide <span>{filtered.length.toLocaleString()}</span></h2><p>Browse playlists and choose a channel to watch.</p></div>
           <div className="guide-actions">
-            <label className="sort-control"><ArrowUpDown size={15}/><select aria-label="Sort channels" value={sortMode} onChange={event => setSortMode(event.target.value)}><option value="az">A to Z</option><option value="za">Z to A</option></select></label>
+            <label className="sort-control"><ArrowUpDown size={15}/><select aria-label="Sort channels" value={sortMode} onChange={event => setSortMode(event.target.value)}><option value="featured">Featured first</option><option value="az">A to Z</option><option value="za">Z to A</option></select></label>
             <button className="refresh-button" onClick={() => loadCatalog(true)} disabled={loading} aria-label="Refresh channel list"><RefreshCw size={16} className={loading ? 'spin' : ''}/><span>Refresh</span></button>
           </div>
         </div>
