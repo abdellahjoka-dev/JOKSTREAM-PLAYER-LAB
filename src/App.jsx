@@ -176,9 +176,10 @@ export default function App() {
     setActive(channel);
     setStatus('Preparing ' + channel.name + '…');
     setViewerCount(0);
-    if (window.matchMedia('(max-width: 760px)').matches) {
-      window.setTimeout(() => playerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80);
-    }
+    // Always bring the selected stream into view on phones, desktops and TV browsers.
+    window.setTimeout(() => {
+      playerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
   };
 
   const selectGroup = group => {
@@ -267,7 +268,7 @@ export default function App() {
       {adVisible && <aside className="sponsor-strip">
         <div className="sponsor-label">SPONSORED</div>
         <div className="sponsor-copy"><strong>Discover more entertainment</strong><span>Featured partner placement</span></div>
-        <a href={AD_URL} target="_blank" rel="noopener noreferrer">Explore offer <ChevronRight size={15}/></a>
+        <a href={AD_URL} target="_blank" rel="noopener noreferrer" title="Opens the sponsored offer in a separate tab; Zest stays open">Open offer in new tab <ChevronRight size={15}/></a>
         <button onClick={() => setAdVisible(false)} aria-label="Dismiss sponsored placement"><X size={15}/></button>
       </aside>}
 
