@@ -108,7 +108,7 @@ export default function App() {
   const [diagnosticBusy, setDiagnosticBusy] = useState(false);
   const [lastStreamDiagnostic, setLastStreamDiagnostic] = useState(null);
   const [liveViewers, setLiveViewers] = useState(0);
-  const [p2pEnabled, setP2pEnabled] = useState(true);
+  const [p2pEnabled, setP2pEnabled] = useState(false);
   const [p2pUploadAllowed, setP2pUploadAllowed] = useState(() => {
     const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
     return Boolean(connection && !connection.saveData && !/2g|3g/i.test(String(connection.effectiveType || '')) && (!Number.isFinite(connection.downlink) || connection.downlink >= 2.5));
@@ -692,6 +692,7 @@ export default function App() {
         <label><input type="checkbox" checked={p2pEnabled} onChange={event => setP2pEnabled(event.target.checked)} /> Enable optional P2P for HLS</label>
         <label><input type="checkbox" checked={p2pUploadAllowed} onChange={event => setP2pUploadAllowed(event.target.checked)} /> Allow this device to share when connection is strong</label>
         <span>{liveViewers} viewer(s) · {p2pStats.peers} P2P peer(s) · P2P ↓ {(p2pStats.p2pDownloaded / 1048576).toFixed(2)} MB · ↑ {(p2pStats.p2pUploaded / 1048576).toFixed(2)} MB</span>
+        <small className="p2p-privacy">P2P is opt-in. When enabled, your network IP may be visible to connected peers. Disable it for HTTP-only playback.</small>
       </div>
       <p className="lab-hint">MPEG-TS remains the primary route. AAC MPEG-TS preserves the verified video-copy/audio-AAC conversion. iPhone HLS + AAC creates short-lived rolling HLS segments in temporary server storage only. P2P shares HLS segments through WebRTC DataChannels; weak connections are automatically receive-only. If P2P is unavailable, HLS continues over HTTP.</p>
     </section>
