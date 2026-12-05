@@ -220,7 +220,7 @@ export default function App() {
           </div>
         </div>
         <div className="player-frame">
-          <LivePlayer key={active?.id || 'idle'} channel={active} p2pEnabled={false} p2pUpload={false} onStatus={setStatus}/>
+          <LivePlayer key={active?.id || 'idle'} channel={active} p2pEnabled p2pUpload viewerCount={viewerCount} onStatus={setStatus}/>
         </div>
         <div className="player-statusbar"><span className="status-dot"/><span>{status}</span><span className="status-spacer"/><span className="player-hint">Use the player controls for sound and full screen</span></div>
       </section>
