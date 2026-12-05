@@ -874,7 +874,7 @@ const server = http.createServer(async (req, res) => {
     }
     const sampleFresh = streamTelemetry.lastSampleAt && Date.now() - Date.parse(streamTelemetry.lastSampleAt) < 5000;
     return send(res, 200, {
-      service: 'JOKSTREAM LIVE',
+      service: 'ZEST LIVE',
       catalogueCache: cache,
       streamTelemetry: {
         ...streamTelemetry,
@@ -958,8 +958,8 @@ wss.on('connection', (client, req, channelId) => {
     let input;
     try { input = JSON.parse(text); } catch { return; }
     if (input?.type !== 'chat') return;
-    const nickname = String(input.nickname || '').replace(/[<>\\r\\n]/g, '').trim().slice(0, 24);
-    const body = String(input.body || '').replace(/[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F]/g, '').trim().slice(0, 400);
+    const nickname = String(input.nickname || '').replace(/[<>\r\n]/g, '').trim().slice(0, 24);
+    const body = String(input.body || '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').trim().slice(0, 400);
     if (nickname.length < 2 || !body) { client.send(JSON.stringify({ type: 'error', message: 'Enter a nickname and a message.' })); return; }
     if (Date.now() - client.lastChatAt < 1200) { client.send(JSON.stringify({ type: 'error', message: 'Please wait before sending another message.' })); return; }
     client.lastChatAt = Date.now();
