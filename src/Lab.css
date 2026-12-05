@@ -88,3 +88,5 @@ button,input,select{font:inherit}
 .channel-pagination>div{display:flex;gap:7px}
 .channel-pagination button{background:#211b0d;color:#f5dc8c;border:1px solid #80651e;border-radius:8px;padding:7px 12px;font-weight:750;cursor:pointer}
 .channel-pagination button:disabled{opacity:.35;cursor:not-allowed}
+
+.p2p-privacy{width:100%;color:#9e947a;font-size:10px;line-height:1.45}
