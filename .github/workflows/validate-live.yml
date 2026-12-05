@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - release/jokstream-live-v1
+      - zest-live
   pull_request:
     branches:
       - release/jokstream-live-v1
