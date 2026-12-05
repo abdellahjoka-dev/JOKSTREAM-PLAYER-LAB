@@ -78,7 +78,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{ou
 .sort-control select{max-width:95px;border:0;outline:0;background:transparent;color:#dedbd1;font-size:10px}
 .sort-control option{background:#151719;color:#fff}
 .refresh-button{color:var(--gold);font-size:10px}.refresh-button:disabled{opacity:.55}
-.guide-panels{display:grid;grid-template-columns:minmax(235px,.82fr) minmax(0,1.55fr);gap:14px;align-items:stretch}
+.guide-panels{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;align-items:stretch}
 .playlist-card,.channels-card{height:480px;min-width:0;display:flex;flex-direction:column;overflow:hidden;border:1px solid #ffd42a25;border-radius:11px;background:linear-gradient(145deg,#131619,#0c0e10)}
 .panel-heading{height:48px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 14px;border-bottom:1px solid #ffffff12;background:#ffffff03}
 .panel-heading>div{display:flex;align-items:center;gap:9px;color:var(--gold)}
