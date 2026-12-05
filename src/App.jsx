@@ -139,8 +139,8 @@ export default function App() {
     recoveryAttempts.current = attempt;
     const wait = retryDelays[attempt - 1];
     const recoveryReason = String(reason);
-    const warming = /\\b(?:502|503|504)\\b|gateway timeout|upstream unavailable|connection reset|econnreset|etimedout/i.test(recoveryReason);
-    const rejected = /\\b(?:400|401|403|404|405|416)\\b/.test(recoveryReason);
+    const warming = /\b(?:502|503|504)\\b|gateway timeout|upstream unavailable|connection reset|econnreset|etimedout/i.test(recoveryReason);
+    const rejected = /\b(?:400|401|403|404|405|416)\b/.test(recoveryReason);
     log('AUTO RECOVERY SCHEDULED · attempt ' + attempt + '/' + retryDelays.length + ' in ' + (wait / 1000) + 's · ' + reason, 'warn');
     setStatus(warming
       ? 'Upstream / gateway temporarily unavailable · retry ' + attempt + '/' + retryDelays.length + '…'
