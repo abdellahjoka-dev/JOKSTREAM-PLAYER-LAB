@@ -3,6 +3,9 @@ import { Search, Play, RefreshCw, Users, MessageCircle, Menu, X, Tv, Wifi, Shiel
 import LivePlayer from './components/LivePlayer.jsx';
 import ChatRoom from './components/ChatRoom.jsx';
 
+// Compatibility alias: prevents a missing icon binding from crashing the whole page.
+const Radio = Tv;
+
 const AD_URL = 'https://asiafilm.org/4/a1fe867df81b1ed0dba6d915dd30c1d2';
 const PAGE_SIZE = 500;
 const ADULT = /(adult|xxx|porn|porno|erotic|erotica|playboy|brazzers|hustler|dorcel|penthouse|18\s*\+|للكبار|للبالغين|اباحي|إباحي|بورنو|بورن|سكس|جنسي|جنسية|عري)/i;
