@@ -27,6 +27,7 @@ The HLS converter copies video by default to limit CPU usage and transcodes audi
 - HLS P2P uses the Apache-2.0 `p2p-media-loader-hlsjs` integration and WebRTC DataChannels.
 - The WebTorrent trackers are reached over WSS for peer discovery and WebRTC signaling.
 - The initial mesh is deliberately bounded to 4 peers and 2 concurrent P2P segment downloads per stream.
+- P2P is opt-in because WebRTC peers may learn each other's public network IP addresses.
 - A weak connection is receive-only; users can also disable P2P or upload sharing.
 - P2P is optional. If no peers connect or a tracker is unavailable, HLS falls back to HTTP.
 - The app's own `/ws` endpoint broadcasts per-process channel viewer presence. It is not a global count across multiple Render instances.
