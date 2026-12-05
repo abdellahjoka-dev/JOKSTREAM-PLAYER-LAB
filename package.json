@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
-    "build": "vite build",
+    "build": "node --check server.js && vite build",
     "preview": "vite preview --host 0.0.0.0",
     "start": "node server.js"
   },
@@ -15,7 +15,7 @@
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "mpegts.js": "^1.7.3",
-    "hls.js": "^1.6.15",
+    "hls.js": "^1.7.2",
     "p2p-media-loader-hlsjs": "4.0.0",
     "ws": "^8.18.3"
   },
