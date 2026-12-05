@@ -182,12 +182,12 @@ async function fetchCatalogWhenReady(action) {
   }
   throw lastError || new Error('Tuliprox catalogue did not become ready');
 }
-async function getCatalogData(action) {
+async function getCatalogData(action, force = false) {
   if (EDGE_CATALOG_SOURCE) return edgeCatalog(action);
   if (!credentialsReady()) throw Object.assign(new Error('Tuliprox output credentials are not configured'), { status: 503 });
   const ttl = action === 'get_live_categories' ? 15 * 60 * 1000 : 5 * 60 * 1000;
   const cached = catalogCache.get(action);
-  if (cached && Date.now() - cached.savedAt < ttl) { catalogStats[action].hit += 1; return cached.data; }
+  if (!force && cached && Date.now() - cached.savedAt < ttl) { catalogStats[action].hit += 1; return cached.data; }
   if (catalogInflight.has(action)) { catalogStats[action].coalesced += 1; return catalogInflight.get(action); }
   catalogStats[action].miss += 1;
   const request = fetchCatalogWhenReady(action).then(data => { catalogCache.set(action, { data, savedAt: Date.now() }); return data; });
@@ -203,8 +203,8 @@ async function catalogPage(res, url) {
     const page = Math.max(1, Number(url.searchParams.get('page') || 1));
     const limit = Math.max(50, Math.min(500, Number(url.searchParams.get('limit') || 500)));
     const [streams, categories] = await Promise.all([
-      getCatalogData('get_live_streams'),
-      getCatalogData('get_live_categories')
+      getCatalogData('get_live_streams', url.searchParams.get('refresh') === '1'),
+      getCatalogData('get_live_categories', url.searchParams.get('refresh') === '1')
     ]);
     const categoryMap = new Map(categories.map(row => [String(row.category_id ?? row.categoryId ?? ''), row.category_name || row.name || 'Other']));
     const start = (page - 1) * limit;
