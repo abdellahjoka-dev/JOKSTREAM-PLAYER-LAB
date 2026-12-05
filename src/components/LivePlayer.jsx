@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import './LivePlayer.css';
 const isAppleMobile=/iPhone|iPad|iPod/i.test(navigator.userAgent);
 export default function LivePlayer({channel,p2pEnabled=false,p2pUpload=false,onStatus}){
- const videoRef=useRef(null),[mode,setMode]=useState(()=>isAppleMobile?'hls-aac':'mpegts'),[status,setStatus]=useState('Preparing stream…'),[attempt,setAttempt]=useState(0),[p2pPeers,setP2pPeers]=useState(0),[bytes,setBytes]=useState({down:0,up:0});
+ const videoRef=useRef(null),telemetryClientId=useRef((globalThis.crypto?.randomUUID?.()||('zest-'+Math.random().toString(36).slice(2)+Date.now()))),[mode,setMode]=useState(()=>isAppleMobile?'hls-aac':'mpegts'),[status,setStatus]=useState('Preparing stream…'),[attempt,setAttempt]=useState(0),[p2pPeers,setP2pPeers]=useState(0),[bytes,setBytes]=useState({down:0,up:0});
  useEffect(()=>{setMode(p2pEnabled?'hls-aac':isAppleMobile?'hls-aac':'mpegts');},[channel?.id,p2pEnabled]);
  useEffect(()=>{
   const video=videoRef.current;if(!video||!channel?.id)return undefined;let disposed=false,engine=null;
@@ -41,5 +41,16 @@ export default function LivePlayer({channel,p2pEnabled=false,p2pUpload=false,onS
   }catch(error){report('Playback setup failed · '+(error?.message||error));}};
   start();return()=>{disposed=true;events.forEach(name=>video.removeEventListener(name,handlers[name]));cleanup();};
  },[channel?.id,mode,attempt,p2pEnabled,p2pUpload,onStatus]);
+ useEffect(()=>{
+  if(!channel?.id)return undefined;
+  const report=()=>{
+   const video=videoRef.current;
+   let bufferSeconds=0;
+   try{if(video?.buffered?.length)bufferSeconds=Math.max(0,video.buffered.end(video.buffered.length-1)-video.currentTime);}catch{}
+   const payload={clientId:telemetryClientId.current,channelId:String(channel.id),mode,status,p2pEnabled,p2pPeers,p2pDownBytes:bytes.down,p2pUpBytes:bytes.up,readyState:video?.readyState||0,paused:video?.paused??true,bufferSeconds};
+   fetch('/api/telemetry',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload),keepalive:true}).catch(()=>{});
+  };
+  report();const timer=setInterval(report,5000);return()=>clearInterval(timer);
+ },[channel?.id,mode,status,p2pEnabled,p2pPeers,bytes.down,bytes.up]);
  return <div className="jok-live-player zest-live-player"><video ref={videoRef} controls playsInline preload="none"/><div className="jok-live-player-actions"><span role="status">{status}</span><div className="zest-player-action-buttons"><button type="button" onClick={()=>setMode(v=>v==='mpegts'?'hls-aac':'mpegts')}>{mode==='mpegts'?'Use HLS':'Use MPEG-TS'}</button><button type="button" onClick={()=>setAttempt(v=>v+1)}>↻ Retry</button></div></div>{p2pEnabled&&mode==='hls-aac'&&<div className="zest-p2p-stats">P2P peers {p2pPeers} · received {(bytes.down/1048576).toFixed(2)} MB · shared {(bytes.up/1048576).toFixed(2)} MB</div>}</div>;
 }
