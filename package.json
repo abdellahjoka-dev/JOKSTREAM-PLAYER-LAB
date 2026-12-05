@@ -1,5 +1,5 @@
 {
-  "name": "jokstream-live",
+  "name": "zest-live",
   "private": true,
   "version": "0.1.0",
   "type": "module",
@@ -17,7 +17,8 @@
     "mpegts.js": "^1.7.3",
     "hls.js": "^1.7.2",
     "p2p-media-loader-hlsjs": "4.0.0",
-    "ws": "^8.18.3"
+    "ws": "^8.18.3",
+    "lucide-react": "^0.468.0"
   },
   "devDependencies": {}
 }
