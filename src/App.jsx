@@ -368,7 +368,7 @@ export default function App() {
     setBusy(true);
     startedAt.current = performance.now();
     const ext = extensionOf(channel, requestedMode === 'hls' ? 'm3u8' : '');
-    const ticketMode = requestedMode === 'hls-aac' ? 'hls-aac' : requestedMode;
+    const ticketMode = requestedMode === 'hls-aac' ? 'hls-aac' : (requestedMode === 'mpegts' && ext === 'm3u8' ? 'hls' : requestedMode);
     let ticket;
     try { ticket = await api('/api/stream-ticket/' + encodeURIComponent(String(channel.stream_id)) + '?mode=' + encodeURIComponent(ticketMode) + '&ext=' + encodeURIComponent(ext)); }
     catch (error) {
@@ -388,7 +388,7 @@ export default function App() {
     const video = videoRef.current;
 
     try {
-      if (requestedMode === 'hls' || requestedMode === 'hls-aac') {
+      if (requestedMode === 'hls' || requestedMode === 'hls-aac' || (requestedMode === 'mpegts' && ext === 'm3u8')) {
         if (Hls.isSupported()) {
           const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
           const weakNetwork = Boolean(connection && (
