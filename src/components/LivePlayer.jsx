@@ -35,7 +35,9 @@ export default function LivePlayer({ channel, p2pEnabled = false, p2pUpload = fa
       const adWindow = window.open(AD_URL, '_blank', 'noopener,noreferrer');
       try { adWindow?.blur(); window.focus(); } catch {}
     }
+    video.controls = true;
     video.play().then(() => setStarted(true)).catch(() => {
+      video.controls = false;
       setStarted(false);
       onStatus?.('Tap Play again when the stream is ready.');
     });
@@ -91,7 +93,7 @@ export default function LivePlayer({ channel, p2pEnabled = false, p2pUpload = fa
     video.addEventListener('playing', onPlaying);
     video.addEventListener('canplay', onCanPlay);
     video.addEventListener('waiting', () => report('Buffering…'));
-    video.controls = true;
+    video.controls = false;
     video.playsInline = true;
     video.preload = 'none';
     video.muted = false;
