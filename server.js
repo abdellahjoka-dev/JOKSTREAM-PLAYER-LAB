@@ -177,7 +177,7 @@ async function catalog(res, action) {
       return send(res, 502, { error: 'Cloudflare Engine catalogue request failed', detail: safeText(error.message) });
     }
   }
-  if (!credentialsReady()) return send(res, 503, { error: 'Tuliprox output credentials are not configured on this test service.' });
+  if (!credentialsReady()) return send(res, 503, { error: 'Tuliprox output credentials are not configured on this service.' });
   const ttl = action === 'get_live_categories' ? 15 * 60 * 1000 : 5 * 60 * 1000;
   const cached = catalogCache.get(action);
   if (cached && Date.now() - cached.savedAt < ttl) {
@@ -405,7 +405,7 @@ async function probeStreamEndpoint(label, target) {
 }
 
 async function diagnoseStream(id) {
-  if (!credentialsReady()) throw new Error('Tuliprox output credentials are not configured on this isolated test service.');
+  if (!credentialsReady()) throw new Error('Tuliprox output credentials are not configured on this service.');
   const directUrl = new URL('/live/' + encodeURIComponent(USER) + '/' + encodeURIComponent(PASS) + '/' + id + '.ts', UPSTREAM);
   const workerUrl = new URL('/stream/live/' + id + '.ts', EDGE_ENGINE);
   const [directTuliprox, cloudflareWorker] = await Promise.all([
@@ -761,7 +761,7 @@ const server = http.createServer(async (req, res) => {
             : 'WORKER_REACHABLE_BUT_API_ERROR')
       : 'WORKER_CONNECTION_FAILED';
     return send(res, 200, {
-      service: 'JOKSTREAM PLAYER LAB → Cloudflare Engine diagnostic',
+      service: 'JOKSTREAM LIVE → Cloudflare Engine diagnostic',
       checkedAt: new Date().toISOString(),
       diagnosis,
       workerHealth: {
@@ -815,7 +815,7 @@ const server = http.createServer(async (req, res) => {
     }
     const sampleFresh = streamTelemetry.lastSampleAt && Date.now() - Date.parse(streamTelemetry.lastSampleAt) < 5000;
     return send(res, 200, {
-      service: 'JOKSTREAM PLAYER LAB',
+      service: 'JOKSTREAM LIVE',
       catalogueCache: cache,
       streamTelemetry: {
         ...streamTelemetry,
@@ -849,7 +849,7 @@ const server = http.createServer(async (req, res) => {
   fs.readFile(file, (error, data) => {
     if (error) {
       fs.readFile(path.join(DIST, 'index.html'), (fallbackError, html) => {
-        if (fallbackError) return send(res, 503, 'Player Lab build is not ready', 'text/plain');
+        if (fallbackError) return send(res, 503, 'JOKSTREAM LIVE build is not ready', 'text/plain');
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
         res.end(html);
       });
