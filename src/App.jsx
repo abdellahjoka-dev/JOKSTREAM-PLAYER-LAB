@@ -77,7 +77,13 @@ function focusByDirection(event) {
 
 export default function App() {
   const [channels, setChannels] = useState([]);
-  const groups = PLAYLIST_ORDER;
+  const groups = useMemo(() => {
+    const names = [...new Set(channels.map(channel => channel.categoryName).filter(Boolean))];
+    return ['All channels', ...names.sort((a, b) => {
+      const tier = PLAYLIST_ORDER.indexOf(playlistFor({ name: a, categoryName: a })) - PLAYLIST_ORDER.indexOf(playlistFor({ name: b, categoryName: b }));
+      return tier || a.localeCompare(b, undefined, { sensitivity: 'base' });
+    })];
+  }, [channels]);
   const [selectedGroup, setSelectedGroup] = useState('All channels');
   const [search, setSearch] = useState('');
   const [active, setActive] = useState(null);
@@ -139,7 +145,7 @@ export default function App() {
       const unique = [...new Map(normalized.map(row => [row.id, row])).values()]
         .sort((a,b) => a.categoryName.localeCompare(b.categoryName) || a.name.localeCompare(b.name));
       setChannels(unique);
-      setSelectedGroup(current => PLAYLIST_ORDER.includes(current) ? current : 'All channels');
+      setSelectedGroup(current => current === 'All channels' || categories.some(item => (item.category_name || item.name) === current) ? current : 'All channels');
       setStatus('Connected · ' + unique.length.toLocaleString() + ' channels available');
     } catch (exception) {
       const reason = exception?.message || 'Unknown connection error';
@@ -162,7 +168,7 @@ export default function App() {
   const filtered = useMemo(() => {
     const query = search.trim().toLocaleLowerCase();
     const result = channels.filter(channel =>
-      (selectedGroup === 'All channels' || playlistFor(channel) === selectedGroup) &&
+      (selectedGroup === 'All channels' || channel.categoryName === selectedGroup) &&
       (!query || channel.name.toLocaleLowerCase().includes(query))
     );
     return result.sort((a,b) => sortMode === 'za'
@@ -235,7 +241,7 @@ export default function App() {
 
         <div className="guide-panels">
           <aside className="playlist-card">
-            <div className="panel-heading"><div><ListFilter size={16}/><h3>PLAYLISTS</h3></div><span>{Math.max(0,groups.length - 1)}</span></div>
+            <div className="panel-heading"><div><ListFilter size={16}/><h3>PLAYLISTS</h3></div><span>{Math.max(0,groups.length - 1).toLocaleString()}</span></div>
             <div className="playlist-scroll">
               {groups.map(group => <button key={group} className={'playlist-row ' + (selectedGroup === group ? 'is-selected' : '')} onClick={() => selectGroup(group)}>
                 <span className="playlist-icon"><Tv size={15}/></span><span className="playlist-name">{group}</span><small>{group === 'All channels' ? channels.length : (counts.get(group) || 0)}</small>
