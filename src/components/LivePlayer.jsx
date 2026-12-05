@@ -1,7 +1,4 @@
 import React, { useEffect, useRef, useState } from 'react';
-import mpegts from 'mpegts.js';
-import Hls from 'hls.js';
-import { HlsJsP2PEngine } from 'p2p-media-loader-hlsjs';
 import './LivePlayer.css';
 const isAppleMobile=/iPhone|iPad|iPod/i.test(navigator.userAgent);
 export default function LivePlayer({channel,p2pEnabled=false,p2pUpload=false,onStatus}){
@@ -19,6 +16,7 @@ export default function LivePlayer({channel,p2pEnabled=false,p2pUpload=false,onS
    if(!ticketResponse.ok||!ticket.url)throw new Error(ticket.detail||ticket.error||'Ticket HTTP '+ticketResponse.status);
    const source=ticket.url;
    if(mode==='mpegts'){
+    const mpegtsModule=await import('mpegts.js');const mpegts=mpegtsModule.default;
     if(!mpegts.isSupported()){report('MPEG-TS unavailable · switching to HLS');setMode('hls-aac');return;}
     engine=mpegts.createPlayer({type:'mpegts',isLive:true,url:source},{enableWorker:true,enableStashBuffer:true,stashInitialSize:512*1024,lazyLoad:false,liveBufferLatencyChasing:true,liveBufferLatencyMaxLatency:25,liveBufferLatencyMinRemain:5,autoCleanupSourceBuffer:true,autoCleanupMaxBackwardDuration:60,autoCleanupMinBackwardDuration:30});
     engine.on(mpegts.Events.ERROR,(type,detail,info)=>{if(!disposed)report('MPEG-TS '+detail+(info?.code?' · '+info.code:''));});
@@ -26,16 +24,20 @@ export default function LivePlayer({channel,p2pEnabled=false,p2pUpload=false,onS
     engine.attachMediaElement(video);engine.load();engine.play().catch(()=>report('Tap Play to start video and sound.'));
    }else if(video.canPlayType('application/vnd.apple.mpegurl')&&isAppleMobile){
     report('Native HLS · iPhone / Safari compatibility');video.src=source;video.load();video.play().catch(()=>report('Tap Play to start HLS.'));
-   }else if(Hls.isSupported()){
+   }else{
+    const HlsModule=await import('hls.js');const Hls=HlsModule.default;
+    if(Hls.isSupported()){
     const config={enableWorker:true,lowLatencyMode:false,backBufferLength:30,maxBufferLength:35,maxMaxBufferLength:60};
     if(p2pEnabled){
+     const {HlsJsP2PEngine}=await import('p2p-media-loader-hlsjs');
      const HlsWithP2P=HlsJsP2PEngine.injectMixin(Hls);
      engine=new HlsWithP2P({...config,p2p:{core:{swarmId:'zest-hls-live-'+String(channel.id),segmentMemoryStorageLimit:64,announceTrackers:['wss://tracker.novage.com.ua','wss://tracker.webtorrent.dev','wss://tracker.openwebtorrent.com'],p2pMaxPeers:4,mainStream:{p2pMaxPeers:4,simultaneousP2PDownloads:2,simultaneousHttpDownloads:2,isP2PUploadDisabled:!p2pUpload},secondaryStream:{p2pMaxPeers:4,simultaneousP2PDownloads:2,simultaneousHttpDownloads:2,isP2PUploadDisabled:!p2pUpload}},onHlsJsCreated(instance){const pe=instance.p2pEngine;pe.addEventListener('onPeerConnect',()=>setP2pPeers(n=>n+1));pe.addEventListener('onPeerClose',()=>setP2pPeers(n=>Math.max(0,n-1)));pe.addEventListener('onChunkDownloaded',(length,source)=>{if(source==='p2p')setBytes(v=>({...v,down:v.down+(Number(length)||0)}));});pe.addEventListener('onChunkUploaded',length=>setBytes(v=>({...v,up:v.up+(Number(length)||0)})));}}});
     }else engine=new Hls(config);
     engine.on(Hls.Events.ERROR,(_,data)=>{if(!disposed&&data.fatal)report('HLS error · '+data.type+(data.response?.code?' HTTP '+data.response.code:''));});
     engine.loadSource(source);engine.attachMedia(video);engine.on(Hls.Events.MANIFEST_PARSED,()=>video.play().catch(()=>report('Tap Play to start HLS.')));
     report(p2pEnabled?'HLS + optional P2P · HTTP fallback enabled':'HLS compatibility playback');
-   }else{report('Using native HLS playback');video.src=source;video.load();video.play().catch(()=>report('Tap Play to start HLS.'));}
+    }else{report('Using native HLS playback');video.src=source;video.load();video.play().catch(()=>report('Tap Play to start HLS.'));}
+   }
   }catch(error){report('Playback setup failed · '+(error?.message||error));}};
   start();return()=>{disposed=true;events.forEach(name=>video.removeEventListener(name,handlers[name]));cleanup();};
  },[channel?.id,mode,attempt,p2pEnabled,p2pUpload,onStatus]);
