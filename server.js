@@ -491,7 +491,8 @@ async function startHlsSession(id, ext) {
   ffmpeg.on('error', error => { session.failed = error.message; });
   ffmpeg.on('exit', code => {
     session.ended = true; session.exitCode = code;
-    if (code !== 0 && !session.cleaned) console.warn('HLS_TRANSCODE_EXIT:', JSON.stringify({ channel: id, code, detail: session.stderr.slice(-500) }));
+    if (code !== 0 && !session.cleaned) console.warn('HLS_TRANSCODE_EXIT:', JSON.stringify({ channel: id, code, detail: safeText(session.stderr.slice(-500), 500) }));
+    setTimeout(() => { if (!session.cleaned) void cleanupHlsSession(session); }, 5000);
   });
   session.input.pipe(ffmpeg.stdin);
   touchHlsSession(session);
