@@ -33,7 +33,6 @@ function compareFeatured(a, b) {
   return tier || featuredRank(a) - featuredRank(b) || a.name.localeCompare(b.name);
 }
 const VISIBLE_STEP = 120;
-const AD_URL = 'https://asiafilm.org/4/a1fe867df81b1ed0dba6d915dd30c1d2';
 const ADULT = /(adult|xxx|porn|porno|erotic|erotica|playboy|brazzers|hustler|dorcel|penthouse|18\\s*\\+|للكبار|للبالغين|اباحي|إباحي|بورنو|بورن|سكس|جنسي|جنسية|عري)/i;
 
 async function getJson(path, timeout = 90000) {
@@ -95,7 +94,6 @@ export default function App() {
   const [viewerCount, setViewerCount] = useState(0);
   const [visibleLimit, setVisibleLimit] = useState(VISIBLE_STEP);
   const [sortMode, setSortMode] = useState('featured');
-  const [adVisible, setAdVisible] = useState(true);
   const loadLock = useRef(false);
   const playerRef = useRef(null);
 
@@ -270,13 +268,6 @@ export default function App() {
         {loading && <div className="catalog-progress"><span className="progress-spinner"/><span>Loading channel catalogue · {progress.loaded.toLocaleString()} / {progress.total.toLocaleString()}</span></div>}
         {error && <div className="catalog-error"><ShieldCheck size={18}/><div><strong>Channels could not be refreshed</strong><span>{error}</span></div><button onClick={() => loadCatalog(true)}>Try again</button></div>}
       </section>
-
-      {adVisible && <aside className="sponsor-strip">
-        <div className="sponsor-label">SPONSORED</div>
-        <div className="sponsor-copy"><strong>Discover more entertainment</strong><span>Featured partner placement</span></div>
-        <a href={AD_URL} target="_blank" rel="noopener noreferrer" title="Opens the sponsored offer in a separate tab; Zest stays open">Open offer in new tab <ChevronRight size={15}/></a>
-        <button onClick={() => setAdVisible(false)} aria-label="Dismiss sponsored placement"><X size={15}/></button>
-      </aside>}
 
       <footer className="site-footer"><div className="footer-brand"><span className="brand-symbol">Z</span><strong>ZEST LIVE</strong></div><span>Independent live streaming experience · Channel availability depends on the source and your network.</span><span className="footer-status"><i/> SERVICE READY</span></footer>
     </main>
