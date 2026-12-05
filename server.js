@@ -1057,6 +1057,31 @@ wss.on('connection', (client, req, channelId) => {
   });
   client.on('close', () => { const room = viewerRooms.get(channelId); room?.delete(client); broadcastPresence(channelId); });
 });
+setInterval(() => {
+  const now = Date.now();
+  for (const [id, item] of clientTelemetry) if (now - item.at > 30000) clientTelemetry.delete(id);
+  const clients = [...clientTelemetry.values()].filter(item => now - item.at <= 15000);
+  const channelViewers = [...viewerRooms.entries()].map(([channelId, room]) => ({ channelId, viewers: room.size })).filter(item => item.viewers > 0);
+  const p2pClients = clients.filter(item => item.p2pEnabled);
+  console.log('ZEST_MONITOR_SNAPSHOT ' + JSON.stringify({
+    at: new Date().toISOString(),
+    viewers: channelViewers.reduce((sum, item) => sum + item.viewers, 0),
+    channels: channelViewers,
+    telemetryClients: clients.length,
+    p2pClients: p2pClients.length,
+    p2pPeers: p2pClients.reduce((sum, item) => sum + item.p2pPeers, 0),
+    p2pDownBytes: p2pClients.reduce((sum, item) => sum + item.p2pDownBytes, 0),
+    p2pUpBytes: p2pClients.reduce((sum, item) => sum + item.p2pUpBytes, 0),
+    activeProxyStreams: activeStreamStates.size,
+    activeHlsSessions: HLS_SESSIONS.size,
+    activeAacTranscodes,
+    streamKBps: Number(streamTelemetry.currentKBps.toFixed(1)),
+    chatMessagesSinceRestart: totalChatMessages,
+    rssBytes: process.memoryUsage().rss,
+    uptimeSeconds: Math.round(process.uptime())
+  }));
+}, 30000).unref();
+
 server.listen(PORT, '0.0.0.0', () => {
   console.log('ZEST LIVE listening on ' + PORT);
   console.log('Tuliprox provider configured: ' + credentialsReady());
