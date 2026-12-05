@@ -443,7 +443,6 @@ async function startHlsSession(id, ext) {
   const key = id + ':' + ext, existing = HLS_SESSIONS.get(key);
   if (existing && !existing.cleaned && !existing.ended) { touchHlsSession(existing); return existing; }
   if (existing && !existing.cleaned) await cleanupHlsSession(existing);
-  if (HLS_SESSIONS.size + HLS_STARTING.size >= MAX_HLS_SESSIONS) throw Object.assign(new Error('HLS transcoder capacity is busy; try again shortly'), { status: 503 });
   const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'jokstream-hls-'));
   const playlistPath = path.join(dir, 'index.m3u8'), controller = new AbortController();
   const upstream = await fetchDirectTuliprox(id, ext, { accept: '*/*' }, controller.signal).catch(async error => {
@@ -489,6 +488,7 @@ async function getOrStartHlsSession(id, ext) {
   const active = HLS_SESSIONS.get(key);
   if (active && !active.cleaned && !active.ended) { touchHlsSession(active); return active; }
   if (HLS_STARTING.has(key)) return HLS_STARTING.get(key);
+  if (HLS_SESSIONS.size + HLS_STARTING.size >= MAX_HLS_SESSIONS) throw Object.assign(new Error('HLS transcoder capacity is busy; try again shortly'), { status: 503 });
   const request = startHlsSession(id, ext);
   HLS_STARTING.set(key, request);
   try { return await request; }
