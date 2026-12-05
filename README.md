@@ -1,88 +1,98 @@
-# JOKSTREAM LIVE
+# Zest — temporary public live-stream test
 
-Public live-streaming site built on the verified JOKSTREAM Player Lab playback baseline.
+Zest is an isolated live-TV test site based on the JOKSTREAM channel-page design. It does not change the JOKSTREAM production site or its production Workers.
 
-## Runtime flow
+## Runtime architecture
 
-- The browser requests the live catalogue from this Node service.
-- This service fetches the Xtream-compatible catalogue directly from Tuliprox and keeps a short in-memory cache; it does not wait for D1 catalogue synchronization.
-- MPEG-TS playback is proxied through the Cloudflare Worker by default. If that path fails, the server falls back to Tuliprox directly.
-- The AAC MPEG-TS route uses the system FFmpeg binary: video copy + AAC-LC audio, preserving the previously verified conversion path.
-- The iPhone / compatibility route creates a rolling HLS playlist and short-lived TS segments with FFmpeg. Segment files live only in the temporary runtime directory and are deleted after the channel becomes idle.
-- Provider credentials stay in server environment variables. The browser receives short-lived signed stream tickets, never the Tuliprox username or password.
+- Browser → Zest Node service → Tuliprox catalogue.
+- Browser → Zest signed playback ticket → Cloudflare Worker relay → Tuliprox stream.
+- If the Worker stream relay fails at the network/5xx layer, the Zest server falls back to Tuliprox directly.
+- Tuliprox remains the only system that authenticates to the original IPTV provider.
+- Provider credentials stay in Render environment variables and are never sent to the browser.
+- The catalogue is cached in the Zest process for 5 minutes (streams) and 15 minutes (categories); no D1/KV/R2 catalogue sync is required.
+- The browser loads the catalogue in pages of 500 and keeps channel search/category filtering local.
 
-## Playback modes
+## Playback
 
-| Mode | Purpose |
-| --- | --- |
-| MPEG-TS | Primary low-overhead playback path |
-| HLS source | Plays an HLS source when Tuliprox supplies one |
-| AAC MPEG-TS | Verified video-copy + AAC audio conversion |
-| HLS + AAC | FFmpeg compatibility output for Safari / iPhone and optional P2P |
+### Android / desktop
 
-The HLS converter copies video by default to limit CPU usage and transcodes audio to AAC-LC. If a source video codec is not supported by a target device, set `HLS_VIDEO_CODEC=libx264`; this improves compatibility but uses significantly more CPU and must be load-tested before public scale.
+The default path is the previously validated MPEG-TS player using `mpegts.js`, with a jitter-tolerant buffer and no video re-encoding.
 
-## P2P and WebSockets
+### iPhone / Safari
 
-- HLS P2P uses the Apache-2.0 `p2p-media-loader-hlsjs` integration and WebRTC DataChannels.
-- The WebTorrent trackers are reached over WSS for peer discovery and WebRTC signaling.
-- The initial mesh is deliberately bounded to 4 peers and 2 concurrent P2P segment downloads per stream.
-- P2P is opt-in because WebRTC peers may learn each other's public network IP addresses.
-- A weak connection is receive-only; users can also disable P2P or upload sharing.
-- P2P is optional. If no peers connect or a tracker is unavailable, HLS falls back to HTTP.
-- The app's own `/ws` endpoint broadcasts per-process channel viewer presence. It is not a global count across multiple Render instances.
+iPhone selects the HLS compatibility route. FFmpeg reads the Tuliprox MPEG-TS stream and creates a rolling `.m3u8` playlist with short TS segments. The default is remuxing:
+- `-c:v copy`
+- `-c:a copy` (when the source audio is already AAC)
 
-P2P applies to HLS segments, not the continuous MPEG-TS route. It does not create bandwidth: it redistributes available viewer upload capacity. Public tracker availability and NAT traversal vary by network; some clients may need a relay, which can add cost.
+This avoids video/audio re-encoding. If a particular channel does not carry AAC, set `HLS_AUDIO_CODEC=aac` to enable audio conversion for the HLS route. If a channel's video codec is not supported by Safari, `HLS_VIDEO_CODEC=libx264` can be tested, but it uses substantially more CPU and should not be enabled for broad public traffic without load tests.
 
-## Failover and DNS
+HLS segments are temporary rolling files in the instance's temporary directory. They are deleted after the channel becomes idle; no permanent recording or R2 storage is used.
 
-- Cloudflare Worker is the preferred stream relay, with direct Tuliprox fallback.
-- `TULIPROX_BACKUP_BASE_URL` accepts comma-separated backup Tuliprox origins. The server tries a backup after a network failure or upstream 5xx.
-- Render and Cloudflare already provide stable hostnames. Dynamic DNS is not required unless a future origin uses a changing public IP.
-- Fast-Flux IP rotation is intentionally not used. Health-based origin fallback and stable DNS are the safer availability design.
+The existing verified AAC MPEG-TS route remains available as a separate compatibility mode. FFmpeg must be the system binary `/usr/bin/ffmpeg`; do not use `ffmpeg-static`.
+
+## Live chat and WebSockets
+
+- Each channel has its own WebSocket room.
+- Nickname only; no user account is required.
+- Presence counts connected chat viewers.
+- Messages are limited in length/rate, and the in-memory room retains up to 100 messages for up to 24 hours.
+- This is intentionally a single-instance test chat. Messages and counts reset if the Render service restarts, and they are not shared across multiple service instances.
+
+## P2P beta
+
+- P2P is opt-in and applies to HLS playback where hls.js is available.
+- Uses `p2p-media-loader-hlsjs` and WebRTC DataChannels with public WSS trackers.
+- Maximum 4 peers; 2 P2P segment downloads at a time; segment memory capped at 64 MiB.
+- Upload sharing is a separate opt-in control. Weak/save-data connections default to receive-only when the browser exposes connection information.
+- Normal HTTP HLS remains the fallback if no peers connect or a tracker is unavailable.
+- Safari native HLS may bypass hls.js, so P2P is not available in that native playback path.
+- WebRTC peers may see each other's public network IP addresses; the UI discloses this before enabling P2P.
+
+P2P redistributes viewer upload capacity; it does not create bandwidth. Benefits depend on several people watching the same channel at the same time and on NAT/tracker connectivity.
+
+## DNS, origin health and failover
+
+- Render provides a stable hostname; dynamic DNS is not needed for the current deployment.
+- `TULIPROX_BACKUP_BASE_URL` accepts comma-separated backup Tuliprox origins. Catalogue and stream requests try the primary origin and then backups after network errors or upstream 5xx responses.
+- Cloudflare Worker relay is the preferred stream hop, with direct Tuliprox fallback.
+- This is health-based failover, not rapid random IP rotation. If a future deployment uses changing origin IPs, Cloudflare DNS API updates can be added without changing the player.
 
 ## Environment variables
 
-| Variable | Required | Default / purpose |
-| --- | --- | --- |
-| `TULIPROX_BASE_URL` | No | Current Tuliprox Render URL |
-| `JOKSTREAM_LAB_USERNAME` / `JOKSTREAM_LAB_PASSWORD` | Yes | Existing Tuliprox output account credentials |
-| `TULIPROX_USERNAME` / `TULIPROX_PASSWORD` | Alternative | Aliases for the same output credentials |
-| `JOKSTREAM_EDGE_ENGINE_URL` | No | Cloudflare Worker URL |
-| `JOKSTREAM_STREAM_SOURCE` | No | Defaults to Worker with direct fallback; set `direct` to bypass Worker |
-| `TULIPROX_BACKUP_BASE_URL` | No | Optional comma-separated backup origins |
-| `STREAM_SIGNING_SECRET` | Recommended | Stable random secret for signed URLs; set the same value on all instances before scaling |
-| `FFMPEG_PATH` | No | Defaults to `/usr/bin/ffmpeg` |
-| `MAX_HLS_SESSIONS` | No | Defaults to 2 distinct live channels per instance; same-channel viewers share one transcode |
-| `HLS_SEGMENT_SECONDS` | No | Defaults to 4 seconds |
-| `HLS_VIDEO_CODEC` | No | Defaults to `copy`; optionally `libx264` for broader video compatibility |
-| `JOKSTREAM_ENABLE_D1_CATALOG` | No | Must be explicitly `true` together with `JOKSTREAM_CATALOG_SOURCE=edge` to opt back into D1 |
+| Name | Purpose |
+| --- | --- |
+| `TULIPROX_BASE_URL` | Existing Tuliprox Render URL |
+| `JOKSTREAM_LAB_USERNAME` / `JOKSTREAM_LAB_PASSWORD` | Tuliprox output account used by the Player Lab setup |
+| `TULIPROX_USERNAME` / `TULIPROX_PASSWORD` | Alternative credential names |
+| `JOKSTREAM_EDGE_ENGINE_URL` | Cloudflare test Worker URL |
+| `JOKSTREAM_STREAM_SOURCE` | `worker` (default) or `direct` |
+| `TULIPROX_BACKUP_BASE_URL` | Optional comma-separated backup origins |
+| `STREAM_SIGNING_SECRET` | Stable secret for signed stream tickets |
+| `FFMPEG_PATH` | Defaults to `/usr/bin/ffmpeg` |
+| `MAX_HLS_SESSIONS` | Defaults to 2 distinct HLS channels per instance |
+| `HLS_SEGMENT_SECONDS` | Defaults to 4 |
+| `HLS_AUDIO_CODEC` | `copy` by default; `aac` for sources requiring audio conversion |
+| `HLS_VIDEO_CODEC` | `copy` by default; `libx264` only if a source video codec needs conversion |
 
-Do not put provider credentials in GitHub, frontend code, URLs shown to the browser, or diagnostic reports.
+Never commit real credentials or stream URLs containing credentials.
 
-## Render
+## Render deployment
 
 - Runtime: Node.js 22+
 - Build: `npm install --no-audit --no-fund && npm run build`
 - Start: `npm start`
-- Health check: `/healthcheck`
-- FFmpeg must be available as a system binary. Do not use `ffmpeg-static`; it previously caused a native crash in this environment.
+- Health: `/healthcheck`
+- The service needs the two Tuliprox output credential values copied from the existing Player Lab environment into the Zest service's environment. Do not enter the original provider account here.
 
-## Important capacity notes
+## Test checklist before promotion
 
-The current free-instance safety limits are intentionally conservative:
-- One AAC MPEG-TS transcode at a time.
-- Two distinct HLS transcode sessions by default; viewers on the same channel share a session.
-- HLS segments are temporary rolling files, not a persistent video archive.
-- Viewer presence is per running process.
-- These limits must be measured under real concurrent users before increasing them or advertising a capacity figure.
+1. Confirm `/healthcheck` reports providerConfigured=true and FFmpeg available.
+2. Confirm `/api/live/catalog?page=1&limit=100` returns channels and categories.
+3. Test one known-good MPEG-TS channel on Android/desktop.
+4. Test HLS AAC remux on iPhone Safari.
+5. Test the chat with two browser sessions.
+6. Test P2P only after HLS works over HTTP, using at least two viewers on the same channel.
+7. Test a deliberate Worker relay failure and confirm direct Tuliprox fallback.
+8. Test a backup origin only if a real backup is configured.
 
-## Local development
-
-```bash
-npm install
-npm run build
-npm start
-```
-
-The P2P library is `p2p-media-loader` by Novage, licensed under Apache-2.0. See https://github.com/Novage/p2p-media-loader.
+This is a public test prototype, not a claim of global-scale capacity. Public rebroadcast requires the relevant rights and provider permission.
