@@ -52,9 +52,8 @@ const BACKUP_UPSTREAMS = String(process.env.TULIPROX_BACKUP_BASE_URL || '').spli
 const STREAM_SIGNING_SECRET = process.env.STREAM_SIGNING_SECRET || randomBytes(32).toString('hex');
 const STREAM_TICKET_TTL_SECONDS = 15 * 60;
 const MAX_HLS_SESSIONS = Math.max(1, Number(process.env.MAX_HLS_SESSIONS || 1));
-const HLS_SEGMENT_SECONDS = Math.max(2, Math.min(8, Number(process.env.HLS_SEGMENT_SECONDS || 4));
+const HLS_SEGMENT_SECONDS = Math.max(2, Math.min(8, Number(process.env.HLS_SEGMENT_SECONDS || 4)));
 const HLS_SESSIONS = new Map();
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const edgeCatalogCache = new Map();
 const edgeCatalogInflight = new Map();
 
@@ -442,6 +441,7 @@ async function startHlsSession(id, ext) {
   if (!fs.existsSync(FFMPEG_BIN)) throw Object.assign(new Error('System FFmpeg is unavailable'), { status: 503 });
   const key = id + ':' + ext, existing = HLS_SESSIONS.get(key);
   if (existing && !existing.cleaned && !existing.ended) { touchHlsSession(existing); return existing; }
+  if (existing && !existing.cleaned) await cleanupHlsSession(existing);
   if (HLS_SESSIONS.size >= MAX_HLS_SESSIONS) throw Object.assign(new Error('HLS transcoder capacity is busy; try again shortly'), { status: 503 });
   const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'jokstream-hls-'));
   const playlistPath = path.join(dir, 'index.m3u8'), controller = new AbortController();
@@ -489,7 +489,7 @@ async function waitForHlsReady(session, timeoutMs = 18000) {
     if (session.failed) throw Object.assign(new Error('FFmpeg HLS failed: ' + session.failed + ' ' + session.stderr.slice(-400)), { status: 502 });
     try {
       const names = await fs.promises.readdir(session.dir);
-      if (names.includes('index.m3u8') && names.some(name => /^seg-[0-9]{6}\\.ts$/.test(name))) return;
+      if (names.includes('index.m3u8') && names.some(name => /^seg-[0-9]{6}\.ts$/.test(name))) return;
     } catch {}
     if (session.ended) throw Object.assign(new Error('FFmpeg ended before producing HLS segments: ' + session.stderr.slice(-400)), { status: 502 });
     await sleep(250);
@@ -508,13 +508,13 @@ async function streamHls(req, res, id, fileName, url) {
       await waitForHlsReady(session); touchHlsSession(session);
       const manifest = await fs.promises.readFile(session.playlistPath, 'utf8');
       const token = url.searchParams.get('token') || '';
-      const rewritten = manifest.split(/\\r?\\n/).map(line => {
+      const rewritten = manifest.split(/\r?\n/).map(line => {
         const value = line.trim();
         if (!value || value.startsWith('#')) return line;
         const segment = path.basename(value);
         if (!/^seg-[0-9]{6}\\.ts$/.test(segment)) return line;
         return '/stream-hls/' + id + '/' + segment + '?ext=' + ext + '&token=' + encodeURIComponent(token);
-      }).join('\\n');
+      }).join('\n');
       res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl', 'cache-control': 'no-store', 'access-control-allow-origin': '*', 'x-content-type-options': 'nosniff' });
       return res.end(rewritten);
     }
@@ -691,11 +691,11 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/health' || url.pathname === '/healthcheck') {
     return send(res, 200, { service: 'JOKSTREAM LIVE', status: 'ok', providerConfigured: credentialsReady(), catalogueSource: 'tuliprox-direct', streamProxy: EDGE_STREAM_PROXY ? 'cloudflare-with-direct-fallback' : 'direct' });
   }
-  const ticketMatch = url.pathname.match(/^\\/api\\/stream-ticket\\/([0-9]{1,12})$/);
+  const ticketMatch = url.pathname.match(/^\/api\/stream-ticket\/([0-9]{1,12})$/);
   if (ticketMatch) {
     if (req.method !== 'GET') return send(res, 405, { error: 'method_not_allowed' });
     const id = ticketMatch[1], mode = url.searchParams.get('mode') || 'mpegts';
-    const requestedExt = String(url.searchParams.get('ext') || 'ts').toLowerCase().replace(/^\\./, '');
+    const requestedExt = String(url.searchParams.get('ext') || 'ts').toLowerCase().replace(/^\./, '');
     if (!['mpegts','hls','aac-transcode','hls-aac'].includes(mode)) return send(res, 400, { error: 'unsupported_stream_mode' });
     const ext = mode === 'hls' ? 'm3u8' : (['ts','m3u8','mp4'].includes(requestedExt) ? requestedExt : 'ts');
     const { token, expiresAt } = issueStreamToken(id, mode, ext), encoded = encodeURIComponent(token);
@@ -803,8 +803,8 @@ const server = http.createServer(async (req, res) => {
         }))
       },
       liveStreamBytesCached: false,
-      catalogueSource: EDGE_CATALOG_SOURCE ? 'cloudflare-d1' : 'tuliprox-direct',
-      rawStreamSource: EDGE_CATALOG_SOURCE ? 'cloudflare-worker-proxy' : 'tuliprox-direct',
+      catalogueSource: 'tuliprox-direct',
+      rawStreamSource: EDGE_STREAM_PROXY ? 'cloudflare-worker-with-direct-fallback' : 'tuliprox-direct',
       aacTranscoder: { available: fs.existsSync(FFMPEG_BIN), binary: FFMPEG_BIN, active: activeAacTranscodes, limit: MAX_AAC_TRANSCODES, mode: 'system-ffmpeg-video-copy+audio-aac', startupValidation: true },
       hlsTranscoder: { available: fs.existsSync(FFMPEG_BIN), active: HLS_SESSIONS.size, limit: MAX_HLS_SESSIONS, segmentSeconds: HLS_SEGMENT_SECONDS, videoMode: process.env.HLS_VIDEO_CODEC === 'libx264' ? 'h264-transcode' : 'video-copy', storage: 'temporary-rolling-segments-only' },
       p2pEnabled: true, webSocketPresence: true
