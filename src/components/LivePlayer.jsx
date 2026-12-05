@@ -3,7 +3,6 @@ import { Tv, Play } from 'lucide-react';
 import './LivePlayer.css';
 
 const isAppleMobile = /iPhone|iPad|iPod/i.test(navigator.userAgent);
-const AD_SMARTLINK = 'https://asiafilm.org/4/a1fe867df81b1ed0dba6d915dd30c1d2';
 
 export default function LivePlayer({ channel, p2pEnabled = true, p2pUpload = true, viewerCount = 0, onStatus }) {
   const videoRef = useRef(null);
@@ -41,16 +40,6 @@ export default function LivePlayer({ channel, p2pEnabled = true, p2pUpload = tru
   const startPlayback = () => {
     const video = videoRef.current;
     if (!video || !ready) return;
-
-    // Open the Adsterra Smartlink only from the visitor's explicit Play gesture.
-    // Ask the browser to return focus to Zest immediately; background-tab behavior
-    // remains browser-dependent and cannot be guaranteed by page JavaScript.
-    try {
-      window.open(AD_SMARTLINK, '_blank', 'noopener,noreferrer');
-      window.focus();
-    } catch (error) {
-      console.warn('Smartlink could not be opened:', error);
-    }
 
     video.controls = true;
     video.play().then(() => setStarted(true)).catch(() => {
