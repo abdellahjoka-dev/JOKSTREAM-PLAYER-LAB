@@ -1,9 +1,12 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { Readable } from 'node:stream';
 import { spawn } from 'node:child_process';
+import { createHmac, timingSafeEqual, randomBytes } from 'node:crypto';
+import { WebSocketServer, WebSocket } from 'ws';
 const FFMPEG_BIN = process.env.FFMPEG_PATH || '/usr/bin/ffmpeg';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -43,7 +46,15 @@ function updateStreamRates() {
   streamTelemetry.activeStreams = activeStreamStates.size;
   streamTelemetry.currentKBps = [...activeStreamStates.values()].reduce((sum, state) => sum + state.currentKBps, 0);
 }
-const EDGE_CATALOG_SOURCE = process.env.JOKSTREAM_CATALOG_SOURCE === 'edge';
+const EDGE_CATALOG_SOURCE = process.env.JOKSTREAM_CATALOG_SOURCE === 'edge' && process.env.JOKSTREAM_ENABLE_D1_CATALOG === 'true';
+const EDGE_STREAM_PROXY = process.env.JOKSTREAM_STREAM_SOURCE !== 'direct';
+const BACKUP_UPSTREAMS = String(process.env.TULIPROX_BACKUP_BASE_URL || '').split(',').map(value => value.trim().replace(/\/+$/, '')).filter(Boolean);
+const STREAM_SIGNING_SECRET = process.env.STREAM_SIGNING_SECRET || randomBytes(32).toString('hex');
+const STREAM_TICKET_TTL_SECONDS = 15 * 60;
+const MAX_HLS_SESSIONS = Math.max(1, Number(process.env.MAX_HLS_SESSIONS || 1));
+const HLS_SEGMENT_SECONDS = Math.max(2, Math.min(8, Number(process.env.HLS_SEGMENT_SECONDS || 4));
+const HLS_SESSIONS = new Map();
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const edgeCatalogCache = new Map();
 const edgeCatalogInflight = new Map();
 
@@ -199,19 +210,68 @@ async function catalog(res, action) {
     if (catalogInflight.get(action) === request) catalogInflight.delete(action);
   }
 }
+async function fetchDirectTuliprox(id, ext, headers = {}, signal) {
+  const bases = [UPSTREAM, ...BACKUP_UPSTREAMS];
+  let lastError;
+  for (let index = 0; index < bases.length; index += 1) {
+    const target = new URL('/live/' + encodeURIComponent(USER) + '/' + encodeURIComponent(PASS) + '/' + encodeURIComponent(id) + '.' + ext, bases[index]);
+    try {
+      const response = await fetch(target, { headers, redirect: 'follow', signal });
+      if (response.status < 500 || index === bases.length - 1) return response;
+      try { await response.body?.cancel(); } catch {}
+      lastError = new Error('Tuliprox upstream HTTP ' + response.status);
+    } catch (error) {
+      lastError = error;
+      if (signal?.aborted || index === bases.length - 1) throw error;
+    }
+  }
+  throw lastError || new Error('No Tuliprox upstream is available');
+}
+async function fetchLiveStream(id, ext, headers = {}, signal) {
+  if (EDGE_STREAM_PROXY) {
+    try {
+      const workerUrl = new URL('/stream/live/' + encodeURIComponent(id) + '.' + ext, EDGE_ENGINE);
+      const workerResponse = await fetch(workerUrl, { headers, redirect: 'follow', signal });
+      if (workerResponse.ok) return workerResponse;
+      try { await workerResponse.body?.cancel(); } catch {}
+      return await fetchDirectTuliprox(id, ext, headers, signal);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      return fetchDirectTuliprox(id, ext, headers, signal);
+    }
+  }
+  return fetchDirectTuliprox(id, ext, headers, signal);
+}
+function issueStreamToken(id, mode, ext) {
+  const expires = Math.floor(Date.now() / 1000) + STREAM_TICKET_TTL_SECONDS;
+  const payload = Buffer.from([id, mode, ext, String(expires)].join('|')).toString('base64url');
+  const signature = createHmac('sha256', STREAM_SIGNING_SECRET).update(payload).digest('base64url');
+  return { token: payload + '.' + signature, expiresAt: new Date(expires * 1000).toISOString() };
+}
+function verifyStreamToken(req, id, mode, ext) {
+  const token = new URL(req.url, 'http://localhost').searchParams.get('token') || '';
+  const [payload, signature] = token.split('.');
+  if (!payload || !signature) return false;
+  const expected = createHmac('sha256', STREAM_SIGNING_SECRET).update(payload).digest('base64url');
+  const a = Buffer.from(signature); const b = Buffer.from(expected);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return false;
+  try {
+    const [tokenId, tokenMode, tokenExt, tokenExpiry] = Buffer.from(payload, 'base64url').toString().split('|');
+    const expiry = Number(tokenExpiry), nowSeconds = Math.floor(Date.now() / 1000);
+    return tokenId === id && tokenMode === mode && tokenExt === ext && Number.isFinite(expiry) && expiry > nowSeconds && expiry <= nowSeconds + STREAM_TICKET_TTL_SECONDS + 60;
+  } catch { return false; }
+}
 async function stream(req, res, id, ext) {
-  if (!credentialsReady()) return send(res, 503, { error: 'Tuliprox output credentials are not configured on this test service.' });
-  const safeId = encodeURIComponent(id);
-  const url = EDGE_CATALOG_SOURCE
-    ? new URL('/stream/live/' + safeId + '.' + ext, EDGE_ENGINE)
-    : new URL('/live/' + encodeURIComponent(USER) + '/' + encodeURIComponent(PASS) + '/' + safeId + '.' + ext, UPSTREAM);
+  if (!credentialsReady()) return send(res, 503, { error: 'Tuliprox output credentials are not configured on this service.' });
+  const mode = ext === 'm3u8' ? 'hls' : 'mpegts';
+  if (!verifyStreamToken(req, id, mode, ext)) return send(res, 403, { error: 'stream_ticket_invalid_or_expired' });
   const headers = {};
   if (req.headers.range) headers.range = req.headers.range;
   if (req.headers['user-agent']) headers['user-agent'] = req.headers['user-agent'];
   const controller = new AbortController();
   let bodyStream;
   try {
-    const upstream = await fetch(url, { headers, redirect: 'follow', signal: controller.signal });
+    const upstream = await fetchLiveStream(id, ext, headers, controller.signal);
     const responseHeaders = {};
     for (const key of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'cache-control', 'etag', 'last-modified']) {
       const value = upstream.headers.get(key);
@@ -356,15 +416,133 @@ async function diagnoseStream(id) {
   };
 }
 
+
+
+async function cleanupHlsSession(session) {
+  if (!session || session.cleaned) return;
+  session.cleaned = true;
+  if (session.cleanupTimer) clearTimeout(session.cleanupTimer);
+  try { session.controller.abort(); } catch {}
+  try { session.input?.destroy(); } catch {}
+  try { session.ffmpeg?.kill('SIGTERM'); } catch {}
+  await new Promise(resolve => setTimeout(resolve, 250));
+  try { session.ffmpeg?.kill('SIGKILL'); } catch {}
+  HLS_SESSIONS.delete(session.key);
+  try { await fs.promises.rm(session.dir, { recursive: true, force: true }); } catch {}
+}
+function touchHlsSession(session) {
+  session.lastAccess = Date.now();
+  if (session.cleanupTimer) clearTimeout(session.cleanupTimer);
+  session.cleanupTimer = setTimeout(() => {
+    if (Date.now() - session.lastAccess >= 45000) void cleanupHlsSession(session);
+  }, 46000);
+}
+async function startHlsSession(id, ext) {
+  if (!credentialsReady()) throw Object.assign(new Error('Tuliprox credentials are not configured'), { status: 503 });
+  if (!fs.existsSync(FFMPEG_BIN)) throw Object.assign(new Error('System FFmpeg is unavailable'), { status: 503 });
+  const key = id + ':' + ext, existing = HLS_SESSIONS.get(key);
+  if (existing && !existing.cleaned && !existing.ended) { touchHlsSession(existing); return existing; }
+  if (HLS_SESSIONS.size >= MAX_HLS_SESSIONS) throw Object.assign(new Error('HLS transcoder capacity is busy; try again shortly'), { status: 503 });
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'jokstream-hls-'));
+  const playlistPath = path.join(dir, 'index.m3u8'), controller = new AbortController();
+  const upstream = await fetchDirectTuliprox(id, ext, { accept: '*/*' }, controller.signal).catch(async error => {
+    await fs.promises.rm(dir, { recursive: true, force: true }); throw error;
+  });
+  if (!upstream.ok || !upstream.body) {
+    const status = upstream.status || 502;
+    try { await upstream.body?.cancel(); } catch {}
+    await fs.promises.rm(dir, { recursive: true, force: true });
+    throw Object.assign(new Error('Tuliprox HLS input returned HTTP ' + status), { status });
+  }
+  const ffmpeg = spawn(FFMPEG_BIN, [
+    '-hide_banner', '-loglevel', 'warning', '-analyzeduration', '5000000', '-probesize', '5000000',
+    '-fflags', '+genpts+discardcorrupt', '-i', 'pipe:0',
+    '-map', '0:v:0?', '-map', '0:a:0?',
+    '-c:v', process.env.HLS_VIDEO_CODEC === 'libx264' ? 'libx264' : 'copy',
+    ...(process.env.HLS_VIDEO_CODEC === 'libx264' ? ['-preset','veryfast','-tune','zerolatency','-profile:v','baseline','-level','3.1','-pix_fmt','yuv420p','-crf','25'] : []),
+    '-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '128k', '-ac', '2', '-ar', '48000',
+    '-max_interleave_delta', '0', '-f', 'hls', '-hls_time', String(HLS_SEGMENT_SECONDS),
+    '-hls_list_size', '8', '-hls_flags', 'delete_segments+append_list+omit_endlist+independent_segments',
+    '-hls_segment_filename', path.join(dir, 'seg-%06d.ts'), playlistPath
+  ], { stdio: ['pipe', 'ignore', 'pipe'] });
+  const session = {
+    key, id, ext, dir, playlistPath, controller, ffmpeg,
+    input: Readable.fromWeb(upstream.body), startedAt: Date.now(), lastAccess: Date.now(),
+    stderr: '', ended: false, failed: null, cleaned: false
+  };
+  HLS_SESSIONS.set(key, session);
+  session.input.on('error', error => { session.failed = error.message; });
+  ffmpeg.stdin.on('error', error => { if (!session.cleaned) session.failed = error.message; });
+  ffmpeg.stderr.on('data', chunk => { session.stderr = (session.stderr + String(chunk || '')).slice(-1800); });
+  ffmpeg.on('error', error => { session.failed = error.message; });
+  ffmpeg.on('exit', code => {
+    session.ended = true; session.exitCode = code;
+    if (code !== 0 && !session.cleaned) console.warn('HLS_TRANSCODE_EXIT:', JSON.stringify({ channel: id, code, detail: session.stderr.slice(-500) }));
+  });
+  session.input.pipe(ffmpeg.stdin);
+  touchHlsSession(session);
+  return session;
+}
+async function waitForHlsReady(session, timeoutMs = 18000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (session.failed) throw Object.assign(new Error('FFmpeg HLS failed: ' + session.failed + ' ' + session.stderr.slice(-400)), { status: 502 });
+    try {
+      const names = await fs.promises.readdir(session.dir);
+      if (names.includes('index.m3u8') && names.some(name => /^seg-[0-9]{6}\\.ts$/.test(name))) return;
+    } catch {}
+    if (session.ended) throw Object.assign(new Error('FFmpeg ended before producing HLS segments: ' + session.stderr.slice(-400)), { status: 502 });
+    await sleep(250);
+  }
+  throw Object.assign(new Error('HLS conversion startup timed out'), { status: 504 });
+}
+async function streamHls(req, res, id, fileName, url) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: 'method_not_allowed' });
+  const ext = String(url.searchParams.get('ext') || 'ts').toLowerCase();
+  if (!['ts','m3u8','mp4'].includes(ext) || !verifyStreamToken(req, id, 'hls-aac', ext)) return send(res, 403, { error: 'stream_ticket_invalid_or_expired' });
+  const key = id + ':' + ext;
+  let session = HLS_SESSIONS.get(key);
+  try {
+    if (fileName === 'index.m3u8') {
+      if (!session || session.cleaned || session.ended) session = await startHlsSession(id, ext);
+      await waitForHlsReady(session); touchHlsSession(session);
+      const manifest = await fs.promises.readFile(session.playlistPath, 'utf8');
+      const token = url.searchParams.get('token') || '';
+      const rewritten = manifest.split(/\\r?\\n/).map(line => {
+        const value = line.trim();
+        if (!value || value.startsWith('#')) return line;
+        const segment = path.basename(value);
+        if (!/^seg-[0-9]{6}\\.ts$/.test(segment)) return line;
+        return '/stream-hls/' + id + '/' + segment + '?ext=' + ext + '&token=' + encodeURIComponent(token);
+      }).join('\\n');
+      res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl', 'cache-control': 'no-store', 'access-control-allow-origin': '*', 'x-content-type-options': 'nosniff' });
+      return res.end(rewritten);
+    }
+    if (!/^seg-[0-9]{6}\\.ts$/.test(fileName)) return send(res, 404, { error: 'segment_not_found' });
+    if (!session || session.cleaned) return send(res, 404, { error: 'hls_session_expired' });
+    const file = path.join(session.dir, fileName);
+    let stat; try { stat = await fs.promises.stat(file); } catch { return send(res, 404, { error: 'segment_not_ready' }); }
+    touchHlsSession(session);
+    res.writeHead(200, { 'content-type': 'video/mp2t', 'content-length': stat.size, 'cache-control': 'no-store', 'access-control-allow-origin': '*', 'accept-ranges': 'none', 'x-content-type-options': 'nosniff' });
+    if (req.method === 'HEAD') return res.end();
+    const source = fs.createReadStream(file);
+    source.on('error', error => { if (!res.destroyed) res.destroy(error); });
+    source.pipe(res);
+  } catch (error) {
+    const status = Number(error?.status) || 502;
+    if (!res.headersSent) send(res, status, { error: 'hls_transcode_failed', detail: String(error?.message || error).slice(0, 500) });
+    if (session && !session.cleaned && (status === 502 || status === 504)) void cleanupHlsSession(session);
+  }
+}
+
 async function streamAac(req, res, id, ext) {
-  if (!credentialsReady()) return send(res, 503, { error: 'Tuliprox output credentials are not configured on this test service.' });
+  if (!credentialsReady()) return send(res, 503, { error: 'Tuliprox output credentials are not configured on this service.' });
+  if (!verifyStreamToken(req, id, 'aac-transcode', ext)) return send(res, 403, { error: 'stream_ticket_invalid_or_expired' });
   if (!fs.existsSync(FFMPEG_BIN)) return send(res, 503, { error: 'System FFmpeg is unavailable on this instance.', binary: FFMPEG_BIN });
   if (activeAacTranscodes >= MAX_AAC_TRANSCODES) {
     return send(res, 503, { error: 'AAC test capacity is busy. Stop the other AAC test first.' });
   }
 
-  const safeId = encodeURIComponent(id);
-  const url = new URL('/live/' + encodeURIComponent(USER) + '/' + encodeURIComponent(PASS) + '/' + safeId + '.' + ext, UPSTREAM);
   const controller = new AbortController();
   let input;
   let ffmpeg;
@@ -392,11 +570,7 @@ async function streamAac(req, res, id, ext) {
   };
 
   try {
-    const upstream = await fetch(url, {
-      headers: req.headers['user-agent'] ? { 'user-agent': req.headers['user-agent'] } : {},
-      redirect: 'follow',
-      signal: controller.signal
-    });
+    const upstream = await fetchDirectTuliprox(id, ext, req.headers['user-agent'] ? { 'user-agent': req.headers['user-agent'] } : {}, controller.signal);
     if (!upstream.ok || !upstream.body) {
       const status = upstream.status || 502;
       try { await upstream.body?.cancel(); } catch {}
@@ -515,7 +689,24 @@ const mime = { '.js':'text/javascript; charset=utf-8', '.css':'text/css; charset
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   if (url.pathname === '/health' || url.pathname === '/healthcheck') {
-    return send(res, 200, { service: 'JOKSTREAM PLAYER LAB', status: 'ok', upstream: UPSTREAM, credentialsConfigured: credentialsReady() });
+    return send(res, 200, { service: 'JOKSTREAM LIVE', status: 'ok', providerConfigured: credentialsReady(), catalogueSource: 'tuliprox-direct', streamProxy: EDGE_STREAM_PROXY ? 'cloudflare-with-direct-fallback' : 'direct' });
+  }
+  const ticketMatch = url.pathname.match(/^\\/api\\/stream-ticket\\/([0-9]{1,12})$/);
+  if (ticketMatch) {
+    if (req.method !== 'GET') return send(res, 405, { error: 'method_not_allowed' });
+    const id = ticketMatch[1], mode = url.searchParams.get('mode') || 'mpegts';
+    const requestedExt = String(url.searchParams.get('ext') || 'ts').toLowerCase().replace(/^\\./, '');
+    if (!['mpegts','hls','aac-transcode','hls-aac'].includes(mode)) return send(res, 400, { error: 'unsupported_stream_mode' });
+    const ext = mode === 'hls' ? 'm3u8' : (['ts','m3u8','mp4'].includes(requestedExt) ? requestedExt : 'ts');
+    const { token, expiresAt } = issueStreamToken(id, mode, ext), encoded = encodeURIComponent(token);
+    const streamUrl = mode === 'hls-aac'
+      ? '/stream-hls/' + id + '/index.m3u8?ext=' + ext + '&token=' + encoded
+      : mode === 'aac-transcode'
+        ? '/stream-aac/' + id + '.' + ext + '?token=' + encoded
+        : mode === 'hls'
+          ? '/stream/' + id + '.m3u8?token=' + encoded
+          : '/stream/' + id + '.' + ext + '?token=' + encoded;
+    return send(res, 200, { url: streamUrl, mode, expiresAt });
   }
   if (url.pathname === '/api/edge-diagnostics') {
     const paths = ['/health', '/api/v1/live/categories', '/api/v1/live/items?page=1&limit=10'];
@@ -546,7 +737,6 @@ const server = http.createServer(async (req, res) => {
     return send(res, 200, {
       service: 'JOKSTREAM PLAYER LAB → Cloudflare Engine diagnostic',
       checkedAt: new Date().toISOString(),
-      edgeEngine: EDGE_ENGINE,
       diagnosis,
       workerHealth: {
         httpStatus: checks[0].status,
@@ -616,9 +806,12 @@ const server = http.createServer(async (req, res) => {
       catalogueSource: EDGE_CATALOG_SOURCE ? 'cloudflare-d1' : 'tuliprox-direct',
       rawStreamSource: EDGE_CATALOG_SOURCE ? 'cloudflare-worker-proxy' : 'tuliprox-direct',
       aacTranscoder: { available: fs.existsSync(FFMPEG_BIN), binary: FFMPEG_BIN, active: activeAacTranscodes, limit: MAX_AAC_TRANSCODES, mode: 'system-ffmpeg-video-copy+audio-aac', startupValidation: true },
-      p2pEnabled: false
+      hlsTranscoder: { available: fs.existsSync(FFMPEG_BIN), active: HLS_SESSIONS.size, limit: MAX_HLS_SESSIONS, segmentSeconds: HLS_SEGMENT_SECONDS, videoMode: process.env.HLS_VIDEO_CODEC === 'libx264' ? 'h264-transcode' : 'video-copy', storage: 'temporary-rolling-segments-only' },
+      p2pEnabled: true, webSocketPresence: true
     });
   }
+  const hlsMatch = url.pathname.match(/^\/stream-hls\/([0-9]+)\/(index\.m3u8|seg-[0-9]{6}\.ts)$/);
+  if (hlsMatch) return streamHls(req, res, hlsMatch[1], hlsMatch[2], url);
   const aacMatch = url.pathname.match(/^\/stream-aac\/([0-9]+)\.([a-zA-Z0-9]{2,8})$/);
   if (aacMatch) return streamAac(req, res, aacMatch[1], aacMatch[2].toLowerCase());
   const match = url.pathname.match(/^\/stream\/([0-9]+)\.([a-zA-Z0-9]{2,8})$/);
@@ -640,8 +833,31 @@ const server = http.createServer(async (req, res) => {
     res.end(data);
   });
 });
+const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 });
+const viewerRooms = new Map();
+function broadcastPresence(channelId) {
+  const room = viewerRooms.get(channelId), count = room ? room.size : 0;
+  if (!count) viewerRooms.delete(channelId);
+  const payload = JSON.stringify({ type: 'presence', channelId, viewers: count });
+  for (const client of room || []) if (client.readyState === WebSocket.OPEN) client.send(payload);
+}
+server.on('upgrade', (req, socket, head) => {
+  const url = new URL(req.url, 'http://localhost'), channelId = url.searchParams.get('channel') || '';
+  if (url.pathname !== '/ws' || !/^[0-9]{1,12}$/.test(channelId)) { socket.destroy(); return; }
+  wss.handleUpgrade(req, socket, head, client => wss.emit('connection', client, req, channelId));
+});
+wss.on('connection', (client, req, channelId) => {
+  client.channelId = channelId;
+  if (!viewerRooms.has(channelId)) viewerRooms.set(channelId, new Set());
+  viewerRooms.get(channelId).add(client);
+  client.send(JSON.stringify({ type: 'presence', channelId, viewers: viewerRooms.get(channelId).size }));
+  broadcastPresence(channelId);
+  client.on('message', raw => { if (String(raw).length <= 128 && String(raw) === 'ping') client.send(JSON.stringify({ type: 'pong', at: Date.now() })); });
+  client.on('close', () => { const room = viewerRooms.get(channelId); room?.delete(client); broadcastPresence(channelId); });
+});
 server.listen(PORT, '0.0.0.0', () => {
-  console.log('JOKSTREAM PLAYER LAB listening on ' + PORT);
-  console.log('Tuliprox upstream configured: ' + UPSTREAM);
-  console.log('Tuliprox output credentials configured: ' + credentialsReady());
+  console.log('JOKSTREAM LIVE listening on ' + PORT);
+  console.log('Tuliprox provider configured: ' + credentialsReady());
+  console.log('FFmpeg available: ' + fs.existsSync(FFMPEG_BIN));
+  console.log('Stream proxy: ' + (EDGE_STREAM_PROXY ? 'Cloudflare with direct fallback' : 'direct Tuliprox'));
 });
