@@ -68,6 +68,7 @@ export default function LivePlayer({ channel, onStatus }) {
 
     const playIfRequested = () => {
       if (!wantsPlaybackRef.current || disposed) return;
+      video.controls = true;
       video.play().then(() => setStarted(true)).catch(() => {
         report('Stream connected · press Play to resume');
       });
@@ -88,12 +89,18 @@ export default function LivePlayer({ channel, onStatus }) {
     };
 
     const recoverStall = (reason) => {
-      if (disposed) return;
+      if (disposed || video.paused || !wantsPlaybackRef.current) return;
       if (engine && networkRecoveryRef.current < 2) {
         networkRecoveryRef.current += 1;
         try {
           engine.startLoad(-1);
           report(reason + ' · refreshing HLS segments');
+          clearTimeout(stallTimerRef.current);
+          stallTimerRef.current = setTimeout(() => {
+            if (!disposed && !video.paused && video.readyState < 3) {
+              scheduleRecovery(reason + ' · HLS refresh did not recover playback');
+            }
+          }, 14000);
           return;
         } catch {}
       }
