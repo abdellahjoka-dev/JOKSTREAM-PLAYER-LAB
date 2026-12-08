@@ -223,7 +223,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
               onP2PEvent?.('p2p_fallback');
             }
           }
-          engine = new HlsPlayer(p2pActive ? {
+          const createP2PConfig = () => ({
             ...baseConfig,
             p2p: {
               core: {
@@ -235,6 +235,8 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
                 ],
                 simultaneousP2PDownloads: 1,
                 simultaneousHttpDownloads: 3,
+                p2pMaxPeers: 3,
+                webRtcOffersCount: 2,
                 highDemandTimeWindow: 20,
                 p2pNotReceivingBytesTimeoutMs: 8000,
                 p2pInactiveLoaderDestroyTimeoutMs: 12000,
@@ -258,7 +260,16 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
                 });
               }
             }
-          } : baseConfig);
+          });
+          try {
+            engine = p2pActive ? new HlsPlayer(createP2PConfig()) : new HlsPlayer(baseConfig);
+          } catch (p2pError) {
+            if (!p2pActive) throw p2pError;
+            p2pActive = false;
+            report('P2P setup failed · switching to standard HLS');
+            onP2PEvent?.('p2p_fallback');
+            engine = new Hls(baseConfig);
+          }
           setMetrics(value => ({ ...value, p2p: p2pActive }));
           hlsRef.current = engine;
           engine.on(Hls.Events.MEDIA_ATTACHED, () => {
