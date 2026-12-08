@@ -1,0 +1,17 @@
+import React, { useState } from "react";
+import { Activity, Copy, RefreshCw, ShieldCheck } from "lucide-react";
+import "./LiveStats.css";
+const LABELS = { play_start:"Playback starts", watch_tick:"Watched seconds", stall:"Buffer stalls", hls_error:"HLS errors", network_error:"Network errors", recovery_attempt:"Recovery attempts", recovery_success:"Recovery successes", p2p_enabled:"P2P activations", p2p_peer_connected:"P2P peer connections", p2p_fallback:"P2P fallbacks" };
+export default function LiveStats({ channels = [] }) {
+ const [data,setData]=useState(null),[loading,setLoading]=useState(false),[message,setMessage]=useState("");
+ const refresh=async()=>{setLoading(true);setMessage("");try{const r=await fetch("/api/analytics/stats",{cache:"no-store"}),d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||"Stats unavailable");setData(d);setMessage("Updated");}catch(e){setMessage(e?.message||"Stats unavailable");}finally{setLoading(false);}};
+ const report=()=>{if(!data)return "";const map=Object.fromEntries((data.byType||[]).map(x=>[x.type,x]));return ["VISTORA LIVE · 24-hour service report","Generated: "+data.generatedAt,"Current concurrent viewers: "+data.activeViewers,"Peak concurrent viewers: "+data.peakConcurrent,...Object.entries(LABELS).map(([k,label])=>[label+": "+(k==="watch_tick"?Math.round(Number(map[k]?.total||0))+" sec":Number(map[k]?.count||0))]),"Most watched channels:",...(data.topChannels||[]).map((x,i)=>{const c=channels.find(y=>String(y.id)===String(x.channelId));return (i+1)+". "+(c?.name||"Channel "+x.channelId)+" — "+x.starts+" starts, "+Math.round(x.watchSeconds||0)+" sec";})].join("\n");};
+ const copy=async()=>{if(!data)return;try{await navigator.clipboard.writeText(report());setMessage("Report copied");}catch{setMessage("Copy was blocked by the browser");}};
+ return <details className="zest-live-stats" onToggle={e=>{if(e.currentTarget.open&&!data&&!loading)refresh();}}>
+  <summary><Activity size={15}/> Service statistics · last 24 hours</summary>
+  <div className="zest-live-stats-panel">
+   <div className="zest-live-stats-actions"><span><ShieldCheck size={14}/> Anonymous aggregates · temporary random session IDs only</span><div><button type="button" onClick={refresh} disabled={loading}><RefreshCw size={14} className={loading?"spin":""}/> Refresh</button><button type="button" onClick={copy} disabled={!data}><Copy size={14}/> Copy report</button></div></div>
+   {data?<><div className="zest-live-stats-grid"><div><small>Now watching</small><strong>{data.activeViewers}</strong></div><div><small>Peak concurrent</small><strong>{data.peakConcurrent}</strong></div><div><small>Playback starts</small><strong>{Number(data.byType?.find(x=>x.type==="play_start")?.count||0)}</strong></div><div><small>Recovery successes</small><strong>{Number(data.byType?.find(x=>x.type==="recovery_success")?.count||0)}</strong></div></div><div className="zest-live-stats-events">{Object.entries(LABELS).map(([key,label])=>{const x=data.byType?.find(row=>row.type===key),v=key==="watch_tick"?Math.round(Number(x?.total||0))+" sec":Number(x?.count||0);return <span key={key}>{label}<strong>{v}</strong></span>;})}</div><small className="zest-live-stats-message">{message}</small></>:<p>{loading?"Loading statistics…":message||"No report loaded yet."}</p>}
+  </div>
+ </details>;
+}

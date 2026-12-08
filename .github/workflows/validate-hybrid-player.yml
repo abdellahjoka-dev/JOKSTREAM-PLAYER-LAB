@@ -1,9 +1,10 @@
-name: Validate VISTORA LIVE hybrid player
+name: Validate VISTORA LIVE hybrid player and analytics
 
 on:
   push:
     branches:
       - vistora-live-hybrid-player
+      - vistora-live-smart-p2p-analytics
   pull_request:
     branches:
       - vistora-live-only
