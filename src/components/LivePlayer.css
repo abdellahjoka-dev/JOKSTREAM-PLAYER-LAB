@@ -24,3 +24,19 @@
 @media(max-width:640px){.zest-player-settings summary{padding:7px 8px;font-size:10px}.zest-player-diagnostics{right:0;bottom:calc(100% + 7px)}}
 
 .zest-player-diagnostics .zest-diagnostic-line{display:grid;grid-template-columns:1fr;gap:4px;justify-content:stretch;overflow-wrap:anywhere}.zest-player-diagnostics .zest-diagnostic-line strong{font-weight:500;line-height:1.45;white-space:normal;overflow-wrap:anywhere}
+
+/* Mobile-safe player controls and diagnostics */
+.zest-player-action-buttons{display:flex;align-items:center;gap:7px;flex:none;min-width:0}
+.zest-player-action-buttons .zest-info-toggle,
+.zest-player-action-buttons .zest-reconnect-button{display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap;min-height:34px;flex:0 0 auto}
+.zest-player-diagnostics{position:relative;inset:auto;width:auto;max-width:100%;box-sizing:border-box;margin:0;padding:12px;border:1px solid #ffd21f55;border-radius:0 0 9px 9px;background:#090b0df5;box-shadow:0 8px 24px #0008;color:#b9ad8b;font-size:11px;display:grid;gap:8px;overflow-wrap:anywhere}
+.zest-player-diagnostics span{display:flex;justify-content:space-between;gap:12px;min-width:0}
+.zest-player-diagnostics strong{color:#ffd21f;overflow-wrap:anywhere;text-align:right}
+.zest-player-diagnostics .zest-diagnostic-line{display:grid;grid-template-columns:1fr;gap:4px;justify-content:stretch}
+.zest-player-diagnostics .zest-diagnostic-line strong{font-weight:500;line-height:1.45;white-space:normal;overflow-wrap:anywhere;text-align:left}
+@media(max-width:640px){
+ .jok-live-player-actions{flex-wrap:wrap;align-items:center}
+ .jok-live-player-actions>span[role="status"]{flex:1 1 100%;width:100%}
+ .zest-player-action-buttons{width:100%;justify-content:flex-start;flex-wrap:wrap}
+ .zest-player-action-buttons .zest-info-toggle,.zest-player-action-buttons .zest-reconnect-button{min-height:38px;padding:8px 12px;font-size:11px}
+}
