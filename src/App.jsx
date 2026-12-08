@@ -121,7 +121,8 @@ export default function App() {
     setP2pActivated(false);
     setWatching(false);
     setViewerCount(0);
-    analyticsContextRef.current.channelId = active?.id ? String(active.id) : null;
+    analyticsContextRef.current = { channelId: active?.id ? String(active.id) : null, sessionId: null, watching: false };
+    lastAnalyticsStatusRef.current = '';
   }, [active?.id]);
 
   useEffect(() => {
