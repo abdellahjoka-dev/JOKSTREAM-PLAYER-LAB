@@ -165,7 +165,7 @@ export default function App() {
       body: JSON.stringify({ sessionId, channelId: String(active.id), type, value })
     }).catch(() => {});
     sendPresence('join');
-    const heartbeat = setInterval(() => { sendPresence('heartbeat'); sendEvent('watch_tick', 20); }, 20000);
+    const heartbeat = setInterval(() => { sendPresence('heartbeat'); sendEvent('watch_tick', 30); }, 30000);
     const pagehide = () => {
       try {
         const payload = new Blob([JSON.stringify({ sessionId, channelId: String(active.id), action: 'leave' })], { type: 'application/json' });
