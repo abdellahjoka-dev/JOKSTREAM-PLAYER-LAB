@@ -20,6 +20,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
   const [attempt, setAttempt] = useState(0);
   const [ready, setReady] = useState(false);
   const [started, setStarted] = useState(false);
+  const [diagnostic, setDiagnostic] = useState('Waiting for HLS media data');
   const [metrics, setMetrics] = useState({ buffer: 0, quality: 'Auto', retries: 0, peers: 0, p2p: false });
 
   const report = useCallback((message) => {
@@ -45,6 +46,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
     setAttempt(0);
     setReady(false);
     setStarted(false);
+    setDiagnostic('Waiting for HLS media data');
     setMetrics({ buffer: 0, quality: 'Auto', retries: 0, peers: 0, p2p: false });
   }, [channel?.id]);
 
@@ -108,6 +110,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
     };
 
     const onCanPlay = () => {
+      setDiagnostic('Browser reports media is ready to decode');
       setReady(true);
       playIfRequested();
     };
@@ -119,6 +122,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
       retryTimerRef.current = null;
       stableSince = Date.now();
       setStarted(true);
+      setDiagnostic('Video playback started successfully');
       onPlaybackChange?.(true);
       report('Playing · stable connection check running');
       clearTimeout(stableTimerRef.current);
@@ -150,7 +154,12 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
     };
 
     const onVideoError = () => {
-      if (!disposed) scheduleRecovery('Video playback error');
+      if (disposed) return;
+      const mediaError = video.error;
+      const code = mediaError?.code || 0;
+      const message = mediaError?.message || 'No browser error message';
+      setDiagnostic(('HTMLMediaError code ' + code + ': ' + message).slice(0, 220));
+      scheduleRecovery('Video playback error' + (code ? ' · media code ' + code : ''));
     };
 
     video.addEventListener('canplay', onCanPlay);
@@ -278,6 +287,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
           });
           engine.on(Hls.Events.MANIFEST_PARSED, () => {
             if (disposed) return;
+            setDiagnostic('HLS manifest parsed; waiting for a decodable media segment');
             setReady(true);
             report('HLS connected · adaptive quality enabled');
             playIfRequested();
@@ -292,8 +302,11 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
             }
           });
           engine.on(Hls.Events.ERROR, (_, data) => {
-            if (disposed || !data.fatal) return;
+            if (disposed) return;
             const detail = data.response?.code ? ' · HTTP ' + data.response.code : '';
+            const errorText = [data.type, data.details, data.reason, data.response?.code ? 'HTTP ' + data.response.code : ''].filter(Boolean).join(' / ');
+            if (errorText) setDiagnostic(('HLS: ' + errorText).slice(0, 220));
+            if (!data.fatal) return;
             if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRecoveryRef.current < 2) {
               networkRecoveryRef.current += 1;
               report('HLS network issue' + detail + ' · retrying segment request');
@@ -383,6 +396,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
             <span>Buffer <strong>{metrics.buffer.toFixed(1)}s</strong></span>
             <span>Recovery attempts <strong>{metrics.retries}</strong></span>
             <span>Playback <strong>{started ? 'Active' : ready ? 'Ready' : 'Connecting'}</strong></span>
+            <span className="zest-diagnostic-line">Decoder diagnostics <strong>{diagnostic}</strong></span>
             <span>P2P peers <strong>{metrics.peers}</strong></span>
             <span>Delivery <strong>{metrics.p2p ? 'Hybrid P2P + HTTP' : p2pEnabled ? 'P2P starting' : 'HTTP HLS'}</strong></span>
             <span className="zest-p2p-disclosure">Smart P2P runs automatically when enough viewers and suitable network conditions are detected. Cached HLS segments may be shared with peers on the same channel; WebRTC can expose your public IP address to those peers. HTTP HLS remains the fallback.</span>

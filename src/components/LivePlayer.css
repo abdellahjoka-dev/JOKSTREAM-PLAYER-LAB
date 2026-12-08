@@ -22,3 +22,5 @@
 .zest-player-diagnostics strong{color:#ffd21f;font-variant-numeric:tabular-nums}
 .zest-player-action-buttons{align-items:center}
 @media(max-width:640px){.zest-player-settings summary{padding:7px 8px;font-size:10px}.zest-player-diagnostics{right:0;bottom:calc(100% + 7px)}}
+
+.zest-player-diagnostics .zest-diagnostic-line{display:grid;grid-template-columns:1fr;gap:4px;justify-content:stretch;overflow-wrap:anywhere}.zest-player-diagnostics .zest-diagnostic-line strong{font-weight:500;line-height:1.45;white-space:normal;overflow-wrap:anywhere}
