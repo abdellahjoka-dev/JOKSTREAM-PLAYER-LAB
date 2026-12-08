@@ -5,7 +5,7 @@ import './LivePlayer.css';
 const isAppleMobile = /iPhone|iPad|iPod/i.test(navigator.userAgent);
 const RETRY_DELAYS = [1500, 3000, 6000, 12000, 20000, 30000];
 
-export default function LivePlayer({ channel, onStatus }) {
+export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pConsent = false, onP2PConsentChange, onP2PEvent }) {
   const videoRef = useRef(null);
   const hlsRef = useRef(null);
   const wantsPlaybackRef = useRef(false);
@@ -20,7 +20,7 @@ export default function LivePlayer({ channel, onStatus }) {
   const [attempt, setAttempt] = useState(0);
   const [ready, setReady] = useState(false);
   const [started, setStarted] = useState(false);
-  const [metrics, setMetrics] = useState({ buffer: 0, quality: 'Auto', retries: 0 });
+  const [metrics, setMetrics] = useState({ buffer: 0, quality: 'Auto', retries: 0, peers: 0, p2p: false });
 
   const report = useCallback((message) => {
     setStatus(message);
@@ -45,7 +45,7 @@ export default function LivePlayer({ channel, onStatus }) {
     setAttempt(0);
     setReady(false);
     setStarted(false);
-    setMetrics({ buffer: 0, quality: 'Auto', retries: 0 });
+    setMetrics({ buffer: 0, quality: 'Auto', retries: 0, peers: 0, p2p: false });
   }, [channel?.id]);
 
   useEffect(() => {
@@ -182,7 +182,7 @@ export default function LivePlayer({ channel, onStatus }) {
         const HlsModule = await import('hls.js');
         const Hls = HlsModule.default;
         if (Hls.isSupported()) {
-          engine = new Hls({
+          const baseConfig = {
             enableWorker: true,
             lowLatencyMode: false,
             startLevel: -1,
@@ -202,7 +202,58 @@ export default function LivePlayer({ channel, onStatus }) {
             manifestLoadingMaxRetryTimeout: 12000,
             levelLoadingMaxRetryTimeout: 12000,
             fragLoadingMaxRetryTimeout: 15000
-          });
+          };
+          let HlsPlayer = Hls;
+          let p2pActive = false;
+          if (p2pEnabled && p2pConsent) {
+            try {
+              const { HlsJsP2PEngine } = await import('p2p-media-loader-hlsjs');
+              HlsPlayer = HlsJsP2PEngine.injectMixin(Hls);
+              p2pActive = true;
+              onP2PEvent?.('p2p_enabled');
+              report('Smart P2P enabled · HTTP remains the safety fallback');
+            } catch {
+              report('P2P module unavailable · continuing with standard HLS');
+              onP2PEvent?.('p2p_fallback');
+            }
+          }
+          engine = new HlsPlayer(p2pActive ? {
+            ...baseConfig,
+            p2p: {
+              core: {
+                swarmId: 'vistora-live-' + String(channel.id),
+                announceTrackers: [
+                  'wss://tracker.novage.com.ua',
+                  'wss://tracker.webtorrent.dev',
+                  'wss://tracker.openwebtorrent.com'
+                ],
+                simultaneousP2PDownloads: 1,
+                simultaneousHttpDownloads: 3,
+                highDemandTimeWindow: 20,
+                p2pNotReceivingBytesTimeoutMs: 8000,
+                p2pInactiveLoaderDestroyTimeoutMs: 12000,
+                httpNotReceivingBytesTimeoutMs: 7000,
+                httpErrorRetries: 3,
+                p2pErrorRetries: 1,
+                webRtcMaxMessageSize: 64 * 1024
+              },
+              onHlsJsCreated(p2pHls) {
+                const peerEngine = p2pHls.p2pEngine;
+                let peers = 0;
+                peerEngine?.addEventListener('onPeerConnect', () => {
+                  peers += 1;
+                  setMetrics(value => ({ ...value, peers, p2p: true }));
+                  onP2PEvent?.('p2p_peer_connected');
+                  report('P2P peer connected · HTTP fallback remains active');
+                });
+                peerEngine?.addEventListener('onPeerClose', () => {
+                  peers = Math.max(0, peers - 1);
+                  setMetrics(value => ({ ...value, peers, p2p: peers > 0 }));
+                });
+              }
+            }
+          } : baseConfig);
+          setMetrics(value => ({ ...value, p2p: p2pActive }));
           hlsRef.current = engine;
           engine.on(Hls.Events.MEDIA_ATTACHED, () => {
             if (!disposed) engine.loadSource(source);
@@ -286,7 +337,7 @@ export default function LivePlayer({ channel, onStatus }) {
         video.load();
       }
     };
-  }, [channel?.id, attempt, report]);
+  }, [channel?.id, attempt, report, p2pEnabled, p2pConsent, onP2PEvent]);
 
   if (!channel?.id) {
     return <div className="jok-live-player zest-live-player zest-player-idle">
@@ -312,6 +363,10 @@ export default function LivePlayer({ channel, onStatus }) {
             <span>Buffer <strong>{metrics.buffer.toFixed(1)}s</strong></span>
             <span>Recovery attempts <strong>{metrics.retries}</strong></span>
             <span>Playback <strong>{started ? 'Active' : ready ? 'Ready' : 'Connecting'}</strong></span>
+            <span>P2P peers <strong>{metrics.peers}</strong></span>
+            <span>Delivery <strong>{metrics.p2p ? 'Hybrid P2P + HTTP' : p2pEnabled ? 'P2P starting' : 'HTTP HLS'}</strong></span>
+            <button type="button" className="zest-p2p-consent" onClick={() => onP2PConsentChange?.(!p2pConsent)}>{p2pConsent ? 'Disable P2P sharing' : 'Enable smart P2P'}</button>
+            <small className="zest-p2p-disclosure">P2P shares cached HLS segments with viewers on the same channel. WebRTC peers may see your public IP address. HTTP playback always remains available.</small>
           </div>
         </details>
         <button type="button" onClick={() => { recoveryCountRef.current = 0; setAttempt(value => value + 1); }} aria-label="Reconnect stream">↻ Reconnect</button>
