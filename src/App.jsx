@@ -214,7 +214,8 @@ export default function App() {
     lastAnalyticsStatusRef.current = status;
   }, [status, active?.id, watching]);
 
-  const p2pEnabled = p2pConsent && p2pActivated;
+  const p2pSupported = !/iPhone|iPad|iPod/i.test(navigator.userAgent);
+  const p2pEnabled = p2pConsent && p2pActivated && p2pSupported;
 
 
 
