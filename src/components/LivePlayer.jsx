@@ -1,304 +1,320 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Tv, Play } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Tv, Play, Settings2 } from 'lucide-react';
 import './LivePlayer.css';
 
 const isAppleMobile = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+const RETRY_DELAYS = [1500, 3000, 6000, 12000, 20000, 30000];
 
-export default function LivePlayer({ channel, p2pEnabled = true, p2pUpload = true, viewerCount = 0, onStatus }) {
+export default function LivePlayer({ channel, onStatus }) {
   const videoRef = useRef(null);
-  const telemetryClientId = useRef(globalThis.crypto?.randomUUID?.() || ('zest-' + Math.random().toString(36).slice(2) + Date.now()));
-  const [mode, setMode] = useState('hls-aac');
+  const hlsRef = useRef(null);
+  const wantsPlaybackRef = useRef(false);
+  const disposedRef = useRef(false);
+  const retryTimerRef = useRef(null);
+  const stallTimerRef = useRef(null);
+  const stableTimerRef = useRef(null);
+  const recoveryCountRef = useRef(0);
+  const networkRecoveryRef = useRef(0);
+  const mediaRecoveryRef = useRef(0);
   const [status, setStatus] = useState('Preparing stream…');
   const [attempt, setAttempt] = useState(0);
-  const [p2pPeers, setP2pPeers] = useState(0);
-  const [bytes, setBytes] = useState({ down: 0, up: 0 });
   const [ready, setReady] = useState(false);
   const [started, setStarted] = useState(false);
-  const [p2pActive, setP2pActive] = useState(false);
-  const viewerCountRef = useRef(viewerCount);
-  const p2pUploadRef = useRef(p2pUpload);
-  const p2pEngineRef = useRef(null);
-  const p2pTimerRef = useRef(null);
-  const playingRef = useRef(false);
-  const stableSinceRef = useRef(0);
-  const p2pActiveRef = useRef(false);
+  const [metrics, setMetrics] = useState({ buffer: 0, quality: 'Auto', retries: 0 });
 
-  useEffect(() => { viewerCountRef.current = viewerCount; }, [viewerCount]);
-  useEffect(() => { p2pUploadRef.current = p2pUpload; }, [p2pUpload]);
+  const report = useCallback((message) => {
+    setStatus(message);
+    onStatus?.(message);
+  }, [onStatus]);
+
+  const startPlayback = useCallback(() => {
+    const video = videoRef.current;
+    if (!video || !ready) return;
+    wantsPlaybackRef.current = true;
+    video.controls = true;
+    video.play().then(() => setStarted(true)).catch(() => {
+      report('Stream is ready · tap Play to begin');
+    });
+  }, [ready, report]);
 
   useEffect(() => {
-    setMode('hls-aac');
+    recoveryCountRef.current = 0;
+    networkRecoveryRef.current = 0;
+    mediaRecoveryRef.current = 0;
+    wantsPlaybackRef.current = false;
     setAttempt(0);
     setReady(false);
     setStarted(false);
-    setP2pActive(false);
-    p2pActiveRef.current = false;
-    playingRef.current = false;
-    stableSinceRef.current = 0;
+    setMetrics({ buffer: 0, quality: 'Auto', retries: 0 });
   }, [channel?.id]);
-
-  const startPlayback = () => {
-    const video = videoRef.current;
-    if (!video || !ready) return;
-
-    video.controls = true;
-    video.play().then(() => setStarted(true)).catch(() => {
-      video.controls = false;
-      setStarted(false);
-      onStatus?.('Tap Play again when the stream is ready.');
-    });
-  };
 
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !channel?.id) return undefined;
+
     let disposed = false;
     let engine = null;
-    let retryTimer = null;
-    let recoveryCount = 0;
-    let stalledTimer = null;
+    let stableSince = 0;
+    let nativeSource = false;
 
-    const report = message => {
-      if (disposed) return;
-      setStatus(message);
-      onStatus?.(message);
+    const clearRecoveryTimers = () => {
+      clearTimeout(retryTimerRef.current);
+      clearTimeout(stallTimerRef.current);
+      clearTimeout(stableTimerRef.current);
+      retryTimerRef.current = null;
+      stallTimerRef.current = null;
+      stableTimerRef.current = null;
     };
-    const cleanup = () => {
-      clearTimeout(retryTimer);
-      clearTimeout(stalledTimer);
-      try { engine?.pause?.(); engine?.unload?.(); engine?.detachMediaElement?.(); engine?.destroy?.(); } catch {}
-      video.removeAttribute('src');
-      video.load();
+
+    const playIfRequested = () => {
+      if (!wantsPlaybackRef.current || disposed) return;
+      video.controls = true;
+      video.play().then(() => setStarted(true)).catch(() => {
+        report('Stream connected · press Play to resume');
+      });
     };
-    const recover = reason => {
-      if (disposed || retryTimer || recoveryCount >= 4) return;
-      const delays = [1200, 2500, 5000, 9000];
-      const wait = delays[recoveryCount] || 9000;
-      recoveryCount += 1;
-      report(reason + ' · restoring connection in ' + Math.ceil(wait / 1000) + 's (' + recoveryCount + '/4)');
-      retryTimer = setTimeout(() => {
-        retryTimer = null;
-        if (disposed) return;
-        setAttempt(value => value + 1);
+
+    const scheduleRecovery = (reason) => {
+      if (disposed || retryTimerRef.current) return;
+      const index = Math.min(recoveryCountRef.current, RETRY_DELAYS.length - 1);
+      const baseDelay = RETRY_DELAYS[index];
+      const wait = baseDelay + Math.floor(Math.random() * 800);
+      recoveryCountRef.current += 1;
+      setMetrics(value => ({ ...value, retries: recoveryCountRef.current }));
+      report(reason + ' · reconnecting in ' + Math.ceil(wait / 1000) + 's');
+      retryTimerRef.current = setTimeout(() => {
+        retryTimerRef.current = null;
+        if (!disposed) setAttempt(value => value + 1);
       }, wait);
     };
-    const disableP2P = () => {
-      try {
-        p2pEngineRef.current?.applyDynamicConfig?.({
-          isP2PDisabled: true,
-          isP2PUploadDisabled: true
-        });
-      } catch {}
-      p2pActiveRef.current = false;
-      setP2pActive(false);
+
+    const recoverStall = (reason) => {
+      if (disposed || video.paused || !wantsPlaybackRef.current) return;
+      if (engine && networkRecoveryRef.current < 2) {
+        networkRecoveryRef.current += 1;
+        try {
+          engine.startLoad(-1);
+          report(reason + ' · refreshing HLS segments');
+          clearTimeout(stallTimerRef.current);
+          stallTimerRef.current = setTimeout(() => {
+            if (!disposed && !video.paused && video.readyState < 3) {
+              scheduleRecovery(reason + ' · HLS refresh did not recover playback');
+            }
+          }, 14000);
+          return;
+        } catch {}
+      }
+      scheduleRecovery(reason);
     };
-    const onVideoError = () => {
-      playingRef.current = false;
-      stableSinceRef.current = 0;
-      disableP2P();
-      recover('Playback interrupted');
+
+    const onCanPlay = () => {
+      setReady(true);
+      playIfRequested();
     };
-    const onStalled = () => {
-      playingRef.current = false;
-      stableSinceRef.current = 0;
-      disableP2P();
-      clearTimeout(stalledTimer);
-      stalledTimer = setTimeout(() => recover('Stream stalled'), 18000);
-    };
-    const onWaiting = () => {
-      playingRef.current = false;
-      stableSinceRef.current = 0;
-      disableP2P();
-      report('Buffering…');
-    };
+
     const onPlaying = () => {
-      clearTimeout(stalledTimer);
-      recoveryCount = 0;
-      playingRef.current = true;
-      if (!stableSinceRef.current) stableSinceRef.current = Date.now();
+      clearTimeout(stallTimerRef.current);
+      clearTimeout(retryTimerRef.current);
+      stallTimerRef.current = null;
+      retryTimerRef.current = null;
+      stableSince = Date.now();
       setStarted(true);
-      report('Playing · ' + mode.toUpperCase());
+      report('Playing · stable connection check running');
+      clearTimeout(stableTimerRef.current);
+      stableTimerRef.current = setTimeout(() => {
+        if (disposed || !stableSince || Date.now() - stableSince < 19000) return;
+        recoveryCountRef.current = 0;
+        networkRecoveryRef.current = 0;
+        mediaRecoveryRef.current = 0;
+        setMetrics(value => ({ ...value, retries: 0 }));
+        report('Playing · connection stable');
+      }, 20000);
     };
-    const onCanPlay = () => setReady(true);
-    video.addEventListener('error', onVideoError);
-    video.addEventListener('stalled', onStalled);
-    video.addEventListener('playing', onPlaying);
+
+    const onWaiting = () => {
+      if (disposed) return;
+      report('Buffering · waiting for live segments');
+      clearTimeout(stallTimerRef.current);
+      stallTimerRef.current = setTimeout(() => recoverStall('Playback buffer stalled'), 18000);
+    };
+
+    const onStalled = () => {
+      if (disposed) return;
+      clearTimeout(stallTimerRef.current);
+      stallTimerRef.current = setTimeout(() => recoverStall('Stream stalled'), 18000);
+    };
+
+    const onVideoError = () => {
+      if (!disposed) scheduleRecovery('Video playback error');
+    };
+
     video.addEventListener('canplay', onCanPlay);
+    video.addEventListener('playing', onPlaying);
     video.addEventListener('waiting', onWaiting);
+    video.addEventListener('stalled', onStalled);
+    video.addEventListener('error', onVideoError);
     video.controls = false;
     video.playsInline = true;
-    video.preload = 'none';
-    video.muted = false;
+    video.preload = 'auto';
 
     const start = async () => {
       try {
-        report('Requesting secure playback ticket…');
-        const ticketResponse = await fetch('/api/stream-ticket/' + encodeURIComponent(channel.id) + '?mode=' + encodeURIComponent(mode) + '&ext=ts', {
+        report(attempt ? 'Restoring live connection…' : 'Connecting to live stream…');
+        const ticketResponse = await fetch('/api/stream-ticket/' + encodeURIComponent(channel.id) + '?mode=hls-aac&ext=m3u8', {
           cache: 'no-store',
+          headers: { Accept: 'application/json' },
           signal: AbortSignal.timeout(20000)
         });
         const ticket = await ticketResponse.json().catch(() => ({}));
-        if (!ticketResponse.ok || !ticket.url) throw new Error(ticket.detail || ticket.error || 'Ticket HTTP ' + ticketResponse.status);
-        const source = ticket.url;
+        if (!ticketResponse.ok || !ticket.url) {
+          throw new Error(ticket.detail || ticket.error || 'Playback ticket HTTP ' + ticketResponse.status);
+        }
 
-        if (mode === 'mpegts') {
-          const mpegtsModule = await import('mpegts.js');
-          const mpegts = mpegtsModule.default;
-          if (!mpegts.isSupported()) {
-            report('MPEG-TS unavailable · switching to HLS');
-            setMode('hls-aac');
-            return;
-          }
-          engine = mpegts.createPlayer({ type: 'mpegts', isLive: true, url: source }, {
-            enableWorker: true,
-            enableStashBuffer: true,
-            stashInitialSize: 512 * 1024,
-            lazyLoad: false,
-            liveBufferLatencyChasing: true,
-            liveBufferLatencyMaxLatency: 25,
-            liveBufferLatencyMinRemain: 5,
-            autoCleanupSourceBuffer: true,
-            autoCleanupMaxBackwardDuration: 60,
-            autoCleanupMinBackwardDuration: 30
-          });
-          engine.on(mpegts.Events.ERROR, (type, detail, info) => {
-            if (!disposed) recover('MPEG-TS ' + detail + (info?.code ? ' · ' + info.code : ''));
-          });
-          engine.attachMediaElement(video);
-          engine.load();
-        } else if (video.canPlayType('application/vnd.apple.mpegurl') && isAppleMobile) {
-          report('Native HLS · iPhone / Safari compatibility');
+        const source = ticket.url;
+        if (video.canPlayType('application/vnd.apple.mpegurl') && isAppleMobile) {
+          nativeSource = true;
+          report('Native HLS · Safari compatibility mode');
           video.src = source;
           video.load();
-        } else {
-          const HlsModule = await import('hls.js');
-          const Hls = HlsModule.default;
-          if (Hls.isSupported()) {
-            const config = { enableWorker: true, lowLatencyMode: false, backBufferLength: 30, maxBufferLength: 35, maxMaxBufferLength: 60 };
-            if (p2pEnabled) {
-              const { HlsJsP2PEngine } = await import('p2p-media-loader-hlsjs');
-              const HlsWithP2P = HlsJsP2PEngine.injectMixin(Hls);
-              engine = new HlsWithP2P({
-                ...config,
-                p2p: { core: {
-                  swarmId: 'zest-hls-live-' + String(channel.id),
-                  segmentMemoryStorageLimit: 64,
-                  announceTrackers: ['wss://tracker.novage.com.ua', 'wss://tracker.webtorrent.dev', 'wss://tracker.openwebtorrent.com'],
-                  // Start in HTTP-only mode. P2P is enabled later only after the viewer
-                  // count and local playback/network health both pass the safety gate.
-                  isP2PDisabled: true,
-                  isP2PUploadDisabled: true,
-                  p2pMaxPeers: 2,
-                  mainStream: { isP2PDisabled: true, isP2PUploadDisabled: true, p2pMaxPeers: 2, simultaneousP2PDownloads: 1, simultaneousHttpDownloads: 2, httpDownloadInitialTimeoutMs: 0 },
-                  secondaryStream: { isP2PDisabled: true, isP2PUploadDisabled: true, p2pMaxPeers: 2, simultaneousP2PDownloads: 1, simultaneousHttpDownloads: 2, httpDownloadInitialTimeoutMs: 0 }
-                }, onHlsJsCreated(instance) {
-                  const peerEngine = instance.p2pEngine;
-                  p2pEngineRef.current = peerEngine;
-                  peerEngine.addEventListener('onPeerConnect', () => setP2pPeers(value => value + 1));
-                  peerEngine.addEventListener('onPeerClose', () => setP2pPeers(value => Math.max(0, value - 1)));
-                  peerEngine.addEventListener('onChunkDownloaded', (length, sourceType) => {
-                    if (sourceType === 'p2p') setBytes(value => ({ ...value, down: value.down + (Number(length) || 0) }));
-                  });
-                  peerEngine.addEventListener('onChunkUploaded', length => setBytes(value => ({ ...value, up: value.up + (Number(length) || 0) })));
+          return;
+        }
 
-                  if (p2pTimerRef.current) clearInterval(p2pTimerRef.current);
-                  p2pTimerRef.current = setInterval(() => {
-                    const currentVideo = videoRef.current;
-                    if (!currentVideo || !p2pEngineRef.current) return;
-                    let bufferSeconds = 0;
-                    try {
-                      if (currentVideo.buffered.length) {
-                        bufferSeconds = Math.max(0, currentVideo.buffered.end(currentVideo.buffered.length - 1) - currentVideo.currentTime);
-                      }
-                    } catch {}
-                    const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
-                    const effectiveType = String(connection?.effectiveType || '').toLowerCase();
-                    const weakNetwork = navigator.onLine === false || Boolean(connection?.saveData) || /^(slow-2g|2g|3g)$/.test(effectiveType);
-                    const memory = Number(navigator.deviceMemory || 4);
-                    const cores = Number(navigator.hardwareConcurrency || 4);
-                    const stablePlayback = playingRef.current && !currentVideo.paused &&
-                      currentVideo.readyState >= 3 && bufferSeconds >= 5 &&
-                      stableSinceRef.current > 0 && Date.now() - stableSinceRef.current >= 12000 &&
-                      !document.hidden;
-                    const enoughViewers = viewerCountRef.current >= 2;
-                    const canUseP2P = enoughViewers && stablePlayback && !weakNetwork;
-                    const peerLimit = Math.min(memory >= 8 ? 24 : memory >= 4 ? 16 : 8,
-                      Math.max(2, Math.ceil(Math.sqrt(Math.max(1, viewerCountRef.current - 1)))));
-                    const hasStrongUpload = !weakNetwork && bufferSeconds >= 8 &&
-                      (connection?.type === 'wifi' ||
-                        (effectiveType === '4g' && Number(connection?.downlink || 0) >= 5) ||
-                        (!connection && memory >= 4 && cores >= 4));
-                    try {
-                      peerEngine.applyDynamicConfig({
-                        isP2PDisabled: !canUseP2P,
-                        isP2PUploadDisabled: !canUseP2P || !p2pUploadRef.current || !hasStrongUpload,
-                        p2pMaxPeers: canUseP2P ? peerLimit : 2,
-                        simultaneousP2PDownloads: canUseP2P ? Math.min(3, Math.max(1, Math.floor(peerLimit / 6) + 1)) : 1,
-                        simultaneousHttpDownloads: 2,
-                        httpDownloadInitialTimeoutMs: 0
-                      });
-                    } catch {}
-                    if (p2pActiveRef.current !== canUseP2P) {
-                      p2pActiveRef.current = canUseP2P;
-                      setP2pActive(canUseP2P);
-                    }
-                  }, 5000);
-                }}
-              });
-            } else engine = new Hls(config);
-            engine.on(Hls.Events.ERROR, (_, data) => {
-              if (!disposed && data.fatal) recover('HLS ' + data.type + (data.response?.code ? ' · HTTP ' + data.response.code : ''));
-            });
-            engine.loadSource(source);
-            engine.attachMedia(video);
-            engine.on(Hls.Events.MANIFEST_PARSED, () => setReady(true));
-            report(p2pEnabled ? 'HLS + optional P2P · HTTP fallback enabled' : 'HLS compatibility playback');
-          } else {
-            report('Using native HLS playback');
-            video.src = source;
-            video.load();
-          }
+        const HlsModule = await import('hls.js');
+        const Hls = HlsModule.default;
+        if (Hls.isSupported()) {
+          engine = new Hls({
+            enableWorker: true,
+            lowLatencyMode: false,
+            startLevel: -1,
+            backBufferLength: 30,
+            maxBufferLength: 30,
+            maxMaxBufferLength: 45,
+            maxBufferSize: 60 * 1000 * 1000,
+            manifestLoadingTimeOut: 20000,
+            levelLoadingTimeOut: 20000,
+            fragLoadingTimeOut: 25000,
+            manifestLoadingMaxRetry: 4,
+            levelLoadingMaxRetry: 4,
+            fragLoadingMaxRetry: 4,
+            manifestLoadingRetryDelay: 1000,
+            levelLoadingRetryDelay: 1000,
+            fragLoadingRetryDelay: 1000,
+            manifestLoadingMaxRetryTimeout: 12000,
+            levelLoadingMaxRetryTimeout: 12000,
+            fragLoadingMaxRetryTimeout: 15000
+          });
+          hlsRef.current = engine;
+          engine.on(Hls.Events.MEDIA_ATTACHED, () => {
+            if (!disposed) engine.loadSource(source);
+          });
+          engine.on(Hls.Events.MANIFEST_PARSED, () => {
+            if (disposed) return;
+            setReady(true);
+            report('HLS connected · adaptive quality enabled');
+            playIfRequested();
+          });
+          engine.on(Hls.Events.LEVEL_SWITCHED, (_, data) => {
+            if (!disposed) {
+              const level = engine.levels?.[data.level];
+              setMetrics(value => ({
+                ...value,
+                quality: level?.height ? level.height + 'p' : 'Auto'
+              }));
+            }
+          });
+          engine.on(Hls.Events.ERROR, (_, data) => {
+            if (disposed || !data.fatal) return;
+            const detail = data.response?.code ? ' · HTTP ' + data.response.code : '';
+            if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRecoveryRef.current < 2) {
+              networkRecoveryRef.current += 1;
+              report('HLS network issue' + detail + ' · retrying segment request');
+              try { engine.startLoad(-1); } catch { scheduleRecovery('HLS network error'); }
+              return;
+            }
+            if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveryRef.current < 2) {
+              mediaRecoveryRef.current += 1;
+              report('Recovering media decoder…');
+              try { engine.recoverMediaError(); } catch { scheduleRecovery('HLS media error'); }
+              return;
+            }
+            scheduleRecovery('HLS connection interrupted' + detail);
+          });
+          engine.attachMedia(video);
+          report('HLS player ready · automatic recovery enabled');
+        } else {
+          nativeSource = true;
+          report('Native HLS fallback');
+          video.src = source;
+          video.load();
         }
       } catch (error) {
-        report('Playback setup failed · ' + (error?.message || error));
-        recover('Connection setup failed');
+        if (!disposed) scheduleRecovery('Connection setup failed · ' + (error?.message || 'network error'));
       }
     };
 
+    const metricsTimer = setInterval(() => {
+      if (disposed) return;
+      let buffer = 0;
+      try {
+        if (video.buffered.length) {
+          buffer = Math.max(0, video.buffered.end(video.buffered.length - 1) - video.currentTime);
+        }
+      } catch {}
+      setMetrics(value => ({ ...value, buffer: Math.round(buffer * 10) / 10 }));
+    }, 3000);
+
     start();
+
     return () => {
       disposed = true;
-      video.removeEventListener('error', onVideoError);
-      video.removeEventListener('stalled', onStalled);
-      video.removeEventListener('playing', onPlaying);
+      clearRecoveryTimers();
+      clearInterval(metricsTimer);
       video.removeEventListener('canplay', onCanPlay);
+      video.removeEventListener('playing', onPlaying);
       video.removeEventListener('waiting', onWaiting);
-      if (p2pTimerRef.current) clearInterval(p2pTimerRef.current);
-      p2pTimerRef.current = null;
-      p2pEngineRef.current = null;
-      p2pActiveRef.current = false;
-      setP2pActive(false);
-      cleanup();
+      video.removeEventListener('stalled', onStalled);
+      video.removeEventListener('error', onVideoError);
+      try {
+        engine?.stopLoad?.();
+        engine?.detachMedia?.();
+        engine?.destroy?.();
+      } catch {}
+      if (hlsRef.current === engine) hlsRef.current = null;
+      if (nativeSource) {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      }
     };
-  }, [channel?.id, mode, attempt, p2pEnabled, p2pUpload, onStatus]);
+  }, [channel?.id, attempt, report]);
 
   if (!channel?.id) {
     return <div className="jok-live-player zest-live-player zest-player-idle">
-      <video ref={videoRef} playsInline preload="none"/>
-      <div className="zest-idle-overlay"><Tv size={42}/><strong>VISTORA LIVE</strong><span>Select a channel to start watching</span></div>
+      <video ref={videoRef} playsInline preload="none" />
+      <div className="zest-idle-overlay"><Tv size={42} /><strong>VISTORA LIVE</strong><span>Select a channel to start watching</span></div>
     </div>;
   }
+
   return <div className="jok-live-player zest-live-player">
-    <video ref={videoRef} controls={started} playsInline preload="none"/>
+    <video ref={videoRef} controls={started} playsInline preload="auto" />
     {!started && <button className="zest-start-overlay" type="button" onClick={startPlayback} disabled={!ready}>
-      <span className="zest-start-icon"><Play size={24} fill="currentColor"/></span>
-      <strong>{ready ? 'PLAY CHANNEL' : 'PREPARING STREAM…'}</strong>
-      <small>{ready ? 'The stream will stay on this page' : 'Please wait for the stream to connect'}</small>
+      <span className="zest-start-icon"><Play size={24} fill="currentColor" /></span>
+      <strong>{ready ? 'PLAY CHANNEL' : 'CONNECTING TO STREAM…'}</strong>
+      <small>{ready ? 'Tap to start · automatic recovery is enabled' : 'The player is preparing a secure live connection'}</small>
     </button>}
     <div className="jok-live-player-actions">
       <span role="status">{status}</span>
       <div className="zest-player-action-buttons">
-        <button type="button" onClick={() => { setAttempt(value => value + 1); }}>↻ Retry now</button>
+        <details className="zest-player-settings">
+          <summary aria-label="Advanced player information"><Settings2 size={15} /> Player info</summary>
+          <div className="zest-player-diagnostics">
+            <span>Quality <strong>{metrics.quality}</strong></span>
+            <span>Buffer <strong>{metrics.buffer.toFixed(1)}s</strong></span>
+            <span>Recovery attempts <strong>{metrics.retries}</strong></span>
+            <span>Playback <strong>{started ? 'Active' : ready ? 'Ready' : 'Connecting'}</strong></span>
+          </div>
+        </details>
+        <button type="button" onClick={() => { recoveryCountRef.current = 0; setAttempt(value => value + 1); }} aria-label="Reconnect stream">↻ Reconnect</button>
       </div>
     </div>
   </div>;
