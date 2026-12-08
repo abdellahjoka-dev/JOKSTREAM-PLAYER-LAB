@@ -27,6 +27,8 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
     const line = '[' + new Date().toISOString() + '] ' + event + (detail ? ' · ' + detail : '');
     setDiagnosticLog(items => [...items.slice(-99), line]);
   }, []);
+  const [metrics, setMetrics] = useState({ buffer: 0, quality: 'Auto', retries: 0, peers: 0, p2p: false });
+
   const copyDiagnostics = useCallback(async () => {
     const text = [
       'VISTORA LIVE DIAGNOSTICS',
@@ -48,7 +50,6 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
       addLog('COPY', ok ? 'Diagnostics copied' : 'Clipboard copy failed');
     }
   }, [channel, status, started, ready, metrics, diagnostic, diagnosticLog, addLog]);
-  const [metrics, setMetrics] = useState({ buffer: 0, quality: 'Auto', retries: 0, peers: 0, p2p: false });
 
   const report = useCallback((message) => {
     setStatus(message);
