@@ -8,12 +8,12 @@ export class LiveAnalytics extends DurableObject {
   ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS sessions_channel_seen ON sessions(channel_id,last_seen)");
   ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT,ts INTEGER NOT NULL,channel_id TEXT NOT NULL,session_id TEXT NOT NULL,type TEXT NOT NULL,value REAL NOT NULL DEFAULT 0)");
   ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS events_ts ON events(ts)");
-  await ctx.storage.setAlarm(Date.now()+30000);
+  await ctx.storage.setAlarm(Date.now()+900000);
  });}
  async fetch(request){await this.ready;const url=new URL(request.url),now=Date.now();
   if(request.method==="GET"&&url.pathname==="/health")return Response.json({ok:true,service:"vistora-live-analytics",storage:"durable-object-sqlite"});
   if(request.method==="GET"&&url.pathname==="/presence"){
-   const ch=String(url.searchParams.get("channelId")||"").slice(0,80),cut=now-55000;
+   const ch=String(url.searchParams.get("channelId")||"").slice(0,80),cut=now-70000;
    const total=this.ctx.storage.sql.exec("SELECT COUNT(*) AS n FROM sessions WHERE last_seen>?",cut).one().n;
    const count=ch?this.ctx.storage.sql.exec("SELECT COUNT(*) AS n FROM sessions WHERE channel_id=? AND last_seen>?",ch,cut).one().n:0;
    return Response.json({ok:true,viewers:Number(count),totalViewers:Number(total),p2pSuggested:Number(count)>=3});
@@ -52,7 +52,7 @@ export class LiveAnalytics extends DurableObject {
   }
   return new Response("Not found",{status:404});
  }
- async alarm(){const now=Date.now();this.ctx.storage.sql.exec("DELETE FROM sessions WHERE last_seen<?",now-90000);this.ctx.storage.sql.exec("DELETE FROM events WHERE ts<?",now-172800000);await this.ctx.storage.setAlarm(now+30000);}
+ async alarm(){const now=Date.now();this.ctx.storage.sql.exec("DELETE FROM sessions WHERE last_seen<?",now-90000);this.ctx.storage.sql.exec("DELETE FROM events WHERE ts<?",now-172800000);await this.ctx.storage.setAlarm(now+900000);}
 }
 export default {async fetch(request,env){
  const origin=request.headers.get("Origin")||"";
