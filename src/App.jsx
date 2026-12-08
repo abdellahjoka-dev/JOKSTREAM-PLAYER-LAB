@@ -5,6 +5,7 @@ import {
   Globe2, RadioTower, Clock3, MonitorPlay, ArrowUpDown
 } from 'lucide-react';
 import LivePlayer from './components/LivePlayer.jsx';
+import LiveStats from './components/LiveStats.jsx';
 
 const PAGE_SIZE = 250;
 const PLAYLIST_ORDER = ['All channels', 'USA News', 'US & UK', 'Sports', 'Countries', 'Other'];
@@ -91,6 +92,12 @@ export default function App() {
   const [status, setStatus] = useState('Ready to connect');
   const [menuOpen, setMenuOpen] = useState(false);
   const [viewerCount, setViewerCount] = useState(0);
+  const [watching, setWatching] = useState(false);
+  const [p2pConsent, setP2pConsent] = useState(() => { try { return localStorage.getItem('vistora_p2p_consent') === 'yes'; } catch { return false; } });
+  const [p2pActivated, setP2pActivated] = useState(false);
+  const [networkStrong, setNetworkStrong] = useState(false);
+  const analyticsContextRef = useRef({ channelId: null, sessionId: null, watching: false });
+  const lastAnalyticsStatusRef = useRef('');
   const [visibleLimit, setVisibleLimit] = useState(VISIBLE_STEP);
   const [sortMode, setSortMode] = useState('featured');
   const loadLock = useRef(false);
@@ -101,6 +108,110 @@ export default function App() {
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
   }, []);
+
+  useEffect(() => {
+    const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+    const update = () => setNetworkStrong(Boolean(connection && !connection.saveData && (Number(connection.downlink) >= 6 || connection.effectiveType === '4g')));
+    update();
+    connection?.addEventListener?.('change', update);
+    return () => connection?.removeEventListener?.('change', update);
+  }, []);
+
+  useEffect(() => {
+    setP2pActivated(false);
+    setWatching(false);
+    setViewerCount(0);
+    analyticsContextRef.current.channelId = active?.id ? String(active.id) : null;
+  }, [active?.id]);
+
+  useEffect(() => {
+    if (!p2pConsent) { setP2pActivated(false); return; }
+    if (viewerCount >= 3 || (viewerCount >= 2 && networkStrong)) setP2pActivated(true);
+  }, [viewerCount, networkStrong, p2pConsent]);
+
+  const setP2PConsentAndPersist = useCallback(value => {
+    setP2pConsent(Boolean(value));
+    try { localStorage.setItem('vistora_p2p_consent', value ? 'yes' : 'no'); } catch {}
+  }, []);
+
+  const getAnalyticsSessionId = () => {
+    try {
+      let id = sessionStorage.getItem('vistora_live_session');
+      if (!id) { id = crypto.randomUUID().replace(/-/g, ''); sessionStorage.setItem('vistora_live_session', id); }
+      return id;
+    } catch { return Math.random().toString(36).slice(2) + Date.now().toString(36); }
+  };
+
+  useEffect(() => {
+    if (!active?.id || !watching) return undefined;
+    let alive = true;
+    const sessionId = getAnalyticsSessionId();
+    analyticsContextRef.current = { channelId: String(active.id), sessionId, watching: true };
+    const sendPresence = async action => {
+      try {
+        const response = await fetch('/api/analytics/presence', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ sessionId, channelId: String(active.id), action })
+        });
+        const data = await response.json();
+        if (alive && data.ok) setViewerCount(Number(data.viewers) || 0);
+      } catch {}
+    };
+    const sendEvent = (type, value = 0) => fetch('/api/analytics/event', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId, channelId: String(active.id), type, value })
+    }).catch(() => {});
+    sendPresence('join');
+    const heartbeat = setInterval(() => { sendPresence('heartbeat'); sendEvent('watch_tick', 20); }, 20000);
+    const pagehide = () => {
+      try {
+        const payload = new Blob([JSON.stringify({ sessionId, channelId: String(active.id), action: 'leave' })], { type: 'application/json' });
+        navigator.sendBeacon('/api/analytics/presence', payload);
+      } catch {}
+    };
+    window.addEventListener('pagehide', pagehide);
+    return () => {
+      alive = false;
+      clearInterval(heartbeat);
+      window.removeEventListener('pagehide', pagehide);
+      analyticsContextRef.current.watching = false;
+      fetch('/api/analytics/presence', {
+        method: 'POST', keepalive: true, headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId, channelId: String(active.id), action: 'leave' })
+      }).catch(() => {});
+    };
+  }, [active?.id, watching]);
+
+  const recordP2PEvent = useCallback(type => {
+    const context = analyticsContextRef.current;
+    if (!context.channelId || !context.sessionId || !context.watching) return;
+    fetch('/api/analytics/event', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: context.sessionId, channelId: context.channelId, type })
+    }).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const context = analyticsContextRef.current;
+    if (!active?.id || !watching || !context.sessionId) return;
+    let type = null;
+    if (/Buffering|stalled|buffer stalled/i.test(status)) type = 'stall';
+    else if (/HLS network issue/i.test(status)) type = 'network_error';
+    else if (/HLS connection interrupted|Video playback error/i.test(status)) type = 'hls_error';
+    else if (/reconnecting in|Recovering media/i.test(status)) type = 'recovery_attempt';
+    else if (/connection stable/i.test(status)) type = 'recovery_success';
+    if (type && lastAnalyticsStatusRef.current !== status) {
+      fetch('/api/analytics/event', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: context.sessionId, channelId: String(active.id), type })
+      }).catch(() => {});
+    }
+    lastAnalyticsStatusRef.current = status;
+  }, [status, active?.id, watching]);
+
+  const p2pEnabled = p2pConsent && p2pActivated;
+
+
 
   const loadCatalog = useCallback(async (force = false) => {
     if (loadLock.current) return;
@@ -179,6 +290,8 @@ export default function App() {
     setActive(channel);
     setStatus('Preparing ' + channel.name + '…');
     setViewerCount(0);
+    setWatching(false);
+    setP2pActivated(false);
     // Always bring the selected stream into view on phones, desktops and TV browsers.
     window.setTimeout(() => {
       playerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -217,9 +330,9 @@ export default function App() {
           </div>
         </div>
         <div className="player-frame">
-          <LivePlayer key={active?.id || 'idle'} channel={active} p2pEnabled={false} p2pUpload={false} viewerCount={0} onStatus={setStatus}/>
+          <LivePlayer key={active?.id || 'idle'} channel={active} p2pEnabled={p2pEnabled} p2pConsent={p2pConsent} onP2PConsentChange={setP2PConsentAndPersist} onP2PEvent={recordP2PEvent} onPlaybackChange={setWatching} onStatus={setStatus}/>
         </div>
-        <div className="player-statusbar"><span className="status-dot"/><span>{status}</span><span className="status-spacer"/><span className="player-hint">Use the player controls for sound and full screen</span></div>
+        <div className="player-statusbar"><span className="status-dot"/><span>{status}</span><span className="status-spacer"/><span className="player-hint">{viewerCount} watching this channel · {p2pEnabled ? 'Smart P2P ready' : 'Standard HLS delivery'}</span></div>
       </section>
 
       <section className="channel-guide">
@@ -263,7 +376,7 @@ export default function App() {
         {error && <div className="catalog-error"><ShieldCheck size={18}/><div><strong>Channels could not be refreshed</strong><span>{error}</span></div><button onClick={() => loadCatalog(true)}>Try again</button></div>}
       </section>
 
-      <footer className="site-footer"><div className="footer-brand"><span className="brand-symbol">Z</span><strong>VISTORA LIVE</strong></div><span>Independent live streaming experience · Channel availability depends on the source and your network.</span><span className="footer-status"><i/> SERVICE READY</span></footer>
+      <footer className="site-footer"><div className="footer-brand"><span className="brand-symbol">Z</span><strong>VISTORA LIVE</strong></div><span>Independent live streaming experience · Channel availability depends on the source and your network.</span><LiveStats channels={channels}/><span className="footer-status"><i/> SERVICE READY</span></footer>
     </main>
   </div>;
 }
