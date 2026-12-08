@@ -46,3 +46,11 @@
 .zest-diagnostic-toolbar button{border:1px solid #ffd21f88;border-radius:7px;background:#ffd21f18;color:#ffd21f;padding:8px 12px;font-size:11px;font-weight:800;min-height:36px}
 .zest-diagnostic-log{display:grid;gap:5px;max-height:230px;overflow:auto;padding:9px;border:1px solid #ffd21f25;border-radius:7px;background:#030506;color:#c9c1aa;font:10px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;overflow-wrap:anywhere;white-space:pre-wrap}
 .zest-diagnostic-log>div{padding-bottom:4px;border-bottom:1px solid #ffffff0d}
+
+
+/* Simple always-visible diagnostics: no hidden Player Info panel */
+.zest-player-action-buttons .zest-copy-diagnostics-button{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:40px;padding:9px 14px;border:1px solid #ffd21f99;border-radius:8px;background:#ffd21f;color:#080909;font-size:12px;font-weight:800;white-space:nowrap}
+.zest-player-action-buttons .zest-copy-diagnostics-button:hover{background:#ffe36a}
+.zest-simple-diagnostics{display:block;padding:8px 12px;background:#080a0b;border-top:1px solid #ffd21f22;color:#b9ad8b;font-size:11px;line-height:1.5;overflow-wrap:anywhere}
+.zest-simple-diagnostics strong,.zest-copy-message{color:#ffd21f}
+@media(max-width:640px){.zest-player-action-buttons .zest-copy-diagnostics-button,.zest-player-action-buttons .zest-reconnect-button{min-height:42px;font-size:12px;padding:9px 13px}.zest-simple-diagnostics{font-size:10px;padding:8px}}
