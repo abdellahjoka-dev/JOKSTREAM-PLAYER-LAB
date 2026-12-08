@@ -1,4 +1,4 @@
-name: Validate VISTORA LIVE hybrid player
+name: Validate VISTORA LIVE hybrid player and analytics
 
 on:
   push:
