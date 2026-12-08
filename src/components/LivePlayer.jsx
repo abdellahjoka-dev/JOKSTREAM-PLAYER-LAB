@@ -21,6 +21,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
   const [ready, setReady] = useState(false);
   const [started, setStarted] = useState(false);
   const [diagnostic, setDiagnostic] = useState('Waiting for HLS media data');
+  const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [metrics, setMetrics] = useState({ buffer: 0, quality: 'Auto', retries: 0, peers: 0, p2p: false });
 
   const report = useCallback((message) => {
@@ -47,6 +48,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
     setReady(false);
     setStarted(false);
     setDiagnostic('Waiting for HLS media data');
+    setShowDiagnostics(false);
     setMetrics({ buffer: 0, quality: 'Auto', retries: 0, peers: 0, p2p: false });
   }, [channel?.id]);
 
@@ -389,21 +391,19 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
     <div className="jok-live-player-actions">
       <span role="status">{status}</span>
       <div className="zest-player-action-buttons">
-        <details className="zest-player-settings">
-          <summary aria-label="Advanced player information"><Settings2 size={15} /> Player info</summary>
-          <div className="zest-player-diagnostics">
-            <span>Quality <strong>{metrics.quality}</strong></span>
-            <span>Buffer <strong>{metrics.buffer.toFixed(1)}s</strong></span>
-            <span>Recovery attempts <strong>{metrics.retries}</strong></span>
-            <span>Playback <strong>{started ? 'Active' : ready ? 'Ready' : 'Connecting'}</strong></span>
-            <span className="zest-diagnostic-line">Decoder diagnostics <strong>{diagnostic}</strong></span>
-            <span>P2P peers <strong>{metrics.peers}</strong></span>
-            <span>Delivery <strong>{metrics.p2p ? 'Hybrid P2P + HTTP' : p2pEnabled ? 'P2P starting' : 'HTTP HLS'}</strong></span>
-            <span className="zest-p2p-disclosure">Smart P2P runs automatically when enough viewers and suitable network conditions are detected. Cached HLS segments may be shared with peers on the same channel; WebRTC can expose your public IP address to those peers. HTTP HLS remains the fallback.</span>
-          </div>
-        </details>
-        <button type="button" onClick={() => { recoveryCountRef.current = 0; setAttempt(value => value + 1); }} aria-label="Reconnect stream">↻ Reconnect</button>
+        <button type="button" className="zest-info-toggle" onClick={() => setShowDiagnostics(value => !value)} aria-expanded={showDiagnostics} aria-label="Toggle player information"><Settings2 size={15} /> {showDiagnostics ? 'Hide info' : 'Player info'}</button>
+        <button type="button" className="zest-reconnect-button" onClick={() => { recoveryCountRef.current = 0; setAttempt(value => value + 1); }} aria-label="Reconnect stream">↻ Reconnect</button>
       </div>
     </div>
+    {showDiagnostics && <div className="zest-player-diagnostics" role="status">
+      <span>Quality <strong>{metrics.quality}</strong></span>
+      <span>Buffer <strong>{metrics.buffer.toFixed(1)}s</strong></span>
+      <span>Recovery attempts <strong>{metrics.retries}</strong></span>
+      <span>Playback <strong>{started ? 'Active' : ready ? 'Ready' : 'Connecting'}</strong></span>
+      <span className="zest-diagnostic-line">Decoder diagnostics <strong>{diagnostic}</strong></span>
+      <span>P2P peers <strong>{metrics.peers}</strong></span>
+      <span>Delivery <strong>{metrics.p2p ? 'Hybrid P2P + HTTP' : p2pEnabled ? 'P2P starting' : 'HTTP HLS'}</strong></span>
+      <span className="zest-p2p-disclosure">Smart P2P runs automatically when enough viewers and suitable network conditions are detected. Cached HLS segments may be shared with peers on the same channel; WebRTC can expose your public IP address to those peers. HTTP HLS remains the fallback.</span>
+    </div>}
   </div>;
 }
