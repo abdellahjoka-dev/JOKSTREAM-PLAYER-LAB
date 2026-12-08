@@ -1,13 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Search, Play, RefreshCw, Users, MessageCircle, Menu, X, Tv,
+  Search, Play, RefreshCw, Menu, X, Tv,
   Wifi, ShieldCheck, ChevronRight, ChevronLeft, Signal, ListFilter,
   Globe2, RadioTower, Clock3, MonitorPlay, ArrowUpDown
 } from 'lucide-react';
 import LivePlayer from './components/LivePlayer.jsx';
-import ChatRoom from './components/ChatRoom.jsx';
 
-const PAGE_SIZE = 500;
+const PAGE_SIZE = 250;
 const PLAYLIST_ORDER = ['All channels', 'USA News', 'US & UK', 'Sports', 'Countries', 'Other'];
 const OTT_RE = /netflix|amazon prime|prime video|disney\+?|hbo|max originals|apple tv|paramount|peacock|crunchyroll|vod|movie|movies|series|cinema/i;
 const NEWS_RE = /news|cnn|fox news|msnbc|abc news|cbs news|nbc news|sky news|bbc news|newsmax|bloomberg|cnbc|al jazeera english/i;
@@ -195,7 +194,7 @@ export default function App() {
     <header className="site-header">
       <a className="brand-lockup" href="/" aria-label="Zest home">
         <span className="brand-symbol">Z</span>
-        <span className="brand-name">ZEST<span>LIVE</span></span>
+        <span className="brand-name">VISTORA<span>LIVE</span></span>
       </a>
       <nav className={'main-nav ' + (menuOpen ? 'is-open' : '')} aria-label="Main navigation">
         <a className="nav-active" href="#live"><MonitorPlay size={17}/> Live television</a>
@@ -213,19 +212,14 @@ export default function App() {
         <div className="section-heading player-heading">
           <div><div className="section-overline"><span className="live-pulse"/> NOW PLAYING</div><h2>{active?.name || 'Choose your channel'}</h2><p>{active?.categoryName || 'Your selected live stream will appear here'}</p></div>
           <div className="player-heading-right">
-            <span className="viewer-pill"><Users size={15}/>{viewerCount.toLocaleString()} watching</span>
+            
             <span className="secure-pill"><ShieldCheck size={14}/> PRIVATE SOURCE</span>
           </div>
         </div>
         <div className="player-frame">
-          <LivePlayer key={active?.id || 'idle'} channel={active} p2pEnabled p2pUpload viewerCount={viewerCount} onStatus={setStatus}/>
+          <LivePlayer key={active?.id || 'idle'} channel={active} p2pEnabled={false} p2pUpload={false} viewerCount={0} onStatus={setStatus}/>
         </div>
         <div className="player-statusbar"><span className="status-dot"/><span>{status}</span><span className="status-spacer"/><span className="player-hint">Use the player controls for sound and full screen</span></div>
-      </section>
-
-      <section className="chat-section">
-        {active ? <ChatRoom channelId={active.id} title={active.name} onViewersChange={setViewerCount}/> :
-          <div className="chat-placeholder"><MessageCircle size={18}/><span>Live chat becomes available when you select a channel.</span></div>}
       </section>
 
       <section className="channel-guide">
@@ -269,7 +263,7 @@ export default function App() {
         {error && <div className="catalog-error"><ShieldCheck size={18}/><div><strong>Channels could not be refreshed</strong><span>{error}</span></div><button onClick={() => loadCatalog(true)}>Try again</button></div>}
       </section>
 
-      <footer className="site-footer"><div className="footer-brand"><span className="brand-symbol">Z</span><strong>ZEST LIVE</strong></div><span>Independent live streaming experience · Channel availability depends on the source and your network.</span><span className="footer-status"><i/> SERVICE READY</span></footer>
+      <footer className="site-footer"><div className="footer-brand"><span className="brand-symbol">Z</span><strong>VISTORA LIVE</strong></div><span>Independent live streaming experience · Channel availability depends on the source and your network.</span><span className="footer-status"><i/> SERVICE READY</span></footer>
     </main>
   </div>;
 }
