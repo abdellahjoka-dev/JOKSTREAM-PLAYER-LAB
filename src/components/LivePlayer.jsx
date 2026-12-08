@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Tv, Play, Settings2 } from 'lucide-react';
+import { Tv, Play, Copy } from 'lucide-react';
 import './LivePlayer.css';
 
 const isAppleMobile = /iPhone|iPad|iPod/i.test(navigator.userAgent);
@@ -21,7 +21,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
   const [ready, setReady] = useState(false);
   const [started, setStarted] = useState(false);
   const [diagnostic, setDiagnostic] = useState('Waiting for HLS media data');
-  const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const [copyMessage, setCopyMessage] = useState('');
   const [diagnosticLog, setDiagnosticLog] = useState([]);
   const addLog = useCallback((event, detail = '') => {
     const line = '[' + new Date().toISOString() + '] ' + event + (detail ? ' · ' + detail : '');
@@ -41,13 +41,32 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
       '',
       ...diagnosticLog
     ].join(String.fromCharCode(10));
-    try { await navigator.clipboard.writeText(text); addLog('COPY', 'Diagnostics copied'); }
-    catch {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        setCopyMessage('Report copied. Paste it here in chat.');
+        addLog('COPY', 'Diagnostics copied');
+        return;
+      }
+    } catch {}
+    try {
       const field = document.createElement('textarea');
-      field.value = text; field.style.position = 'fixed'; field.style.opacity = '0';
-      document.body.appendChild(field); field.select();
-      const ok = document.execCommand('copy'); field.remove();
-      addLog('COPY', ok ? 'Diagnostics copied' : 'Clipboard copy failed');
+      field.value = text;
+      field.setAttribute('readonly', '');
+      field.style.position = 'fixed';
+      field.style.left = '-9999px';
+      field.style.top = '0';
+      document.body.appendChild(field);
+      field.focus();
+      field.select();
+      field.setSelectionRange(0, field.value.length);
+      const ok = document.execCommand('copy');
+      field.remove();
+      setCopyMessage(ok ? 'Report copied. Paste it here in chat.' : 'Copy was blocked. Please try again.');
+      addLog('COPY', ok ? 'Diagnostics copied with fallback' : 'Clipboard copy failed');
+    } catch {
+      setCopyMessage('Copy was blocked. Please try again.');
+      addLog('COPY', 'Clipboard copy failed');
     }
   }, [channel, status, started, ready, metrics, diagnostic, diagnosticLog, addLog]);
 
@@ -76,7 +95,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
     setReady(false);
     setStarted(false);
     setDiagnostic('Waiting for HLS media data');
-    setShowDiagnostics(false);
+    setCopyMessage('');
     setDiagnosticLog([]);
     addLog('CHANNEL SELECTED', 'ID ' + channel?.id + ' · ' + (channel?.name || channel?.title || 'Live channel'));
     setMetrics({ buffer: 0, quality: 'Auto', retries: 0, peers: 0, p2p: false });
@@ -430,21 +449,14 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
     <div className="jok-live-player-actions">
       <span role="status">{status}</span>
       <div className="zest-player-action-buttons">
-        <button type="button" className="zest-info-toggle" onClick={() => setShowDiagnostics(value => !value)} aria-expanded={showDiagnostics} aria-label="Toggle player information"><Settings2 size={15} /> {showDiagnostics ? 'Hide info' : 'Player info'}</button>
+        <button type="button" className="zest-copy-diagnostics-button" onClick={copyDiagnostics} aria-label="Copy stream diagnostics"><Copy size={15} /> Copy report</button>
         <button type="button" className="zest-reconnect-button" onClick={() => { recoveryCountRef.current = 0; setAttempt(value => value + 1); }} aria-label="Reconnect stream">↻ Reconnect</button>
       </div>
     </div>
-    {showDiagnostics && <div className="zest-player-diagnostics" role="status">
-      <div className="zest-diagnostic-toolbar"><strong>Channel diagnostics · {channel.name || channel.title || channel.id}</strong><button type="button" onClick={copyDiagnostics}>Copy all diagnostics</button></div>
-      <span>Quality <strong>{metrics.quality}</strong></span>
-      <span>Buffer <strong>{metrics.buffer.toFixed(1)}s</strong></span>
-      <span>Recovery attempts <strong>{metrics.retries}</strong></span>
-      <span>Playback <strong>{started ? 'Active' : ready ? 'Ready' : 'Connecting'}</strong></span>
-      <span className="zest-diagnostic-line">Decoder diagnostics <strong>{diagnostic}</strong></span>
-      <div className="zest-diagnostic-log">{diagnosticLog.length ? diagnosticLog.slice(-35).map((line, index) => <div key={index}>{line}</div>) : <div>Waiting for diagnostic events…</div>}</div>
-      <span>P2P peers <strong>{metrics.peers}</strong></span>
-      <span>Delivery <strong>{metrics.p2p ? 'Hybrid P2P + HTTP' : p2pEnabled ? 'P2P starting' : 'HTTP HLS'}</strong></span>
-      <span className="zest-p2p-disclosure">Smart P2P runs automatically when enough viewers and suitable network conditions are detected. Cached HLS segments may be shared with peers on the same channel; WebRTC can expose your public IP address to those peers. HTTP HLS remains the fallback.</span>
-    </div>}
+    <div className="zest-simple-diagnostics" role="status" aria-live="polite">
+      <span>Playback: <strong>{started ? 'Playing' : ready ? 'Ready' : 'Connecting'}</strong></span>
+      <span> · {diagnostic}</span>
+      {copyMessage && <span className="zest-copy-message"> · {copyMessage}</span>}
+    </div>
   </div>;
 }
