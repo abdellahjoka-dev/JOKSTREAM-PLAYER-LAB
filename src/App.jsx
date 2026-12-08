@@ -98,6 +98,7 @@ export default function App() {
   const [networkStrong, setNetworkStrong] = useState(false);
   const analyticsContextRef = useRef({ channelId: null, sessionId: null, watching: false });
   const lastAnalyticsStatusRef = useRef('');
+  const recoveryPendingRef = useRef(false);
   const [visibleLimit, setVisibleLimit] = useState(VISIBLE_STEP);
   const [sortMode, setSortMode] = useState('featured');
   const loadLock = useRef(false);
@@ -123,6 +124,7 @@ export default function App() {
     setViewerCount(0);
     analyticsContextRef.current = { channelId: active?.id ? String(active.id) : null, sessionId: null, watching: false };
     lastAnalyticsStatusRef.current = '';
+    recoveryPendingRef.current = false;
   }, [active?.id]);
 
   useEffect(() => {
@@ -200,8 +202,10 @@ export default function App() {
     else if (/HLS network issue/i.test(status)) type = 'network_error';
     else if (/HLS connection interrupted|Video playback error/i.test(status)) type = 'hls_error';
     else if (/reconnecting in|Recovering media/i.test(status)) type = 'recovery_attempt';
-    else if (/connection stable/i.test(status)) type = 'recovery_success';
+    else if (/connection stable/i.test(status) && recoveryPendingRef.current) type = 'recovery_success';
     if (type && lastAnalyticsStatusRef.current !== status) {
+      if (type === 'recovery_success') recoveryPendingRef.current = false;
+      else recoveryPendingRef.current = true;
       fetch('/api/analytics/event', {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ sessionId: context.sessionId, channelId: String(active.id), type })
