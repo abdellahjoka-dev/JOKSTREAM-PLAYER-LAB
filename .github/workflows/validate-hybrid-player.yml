@@ -5,6 +5,7 @@ on:
     branches:
       - vistora-live-hybrid-player
       - vistora-live-smart-p2p-analytics
+      - vistora-live-auto-p2p
   pull_request:
     branches:
       - vistora-live-only
