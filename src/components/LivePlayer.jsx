@@ -179,7 +179,8 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
         const source = ticket.url;
         if (video.canPlayType('application/vnd.apple.mpegurl') && isAppleMobile) {
           nativeSource = true;
-          report('Native HLS · Safari compatibility mode');
+          if (p2pEnabled && p2pConsent) onP2PEvent?.('p2p_fallback');
+          report('Native HLS · P2P unavailable in this browser');
           video.src = source;
           video.load();
           return;
@@ -311,7 +312,8 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
           report('HLS player ready · automatic recovery enabled');
         } else {
           nativeSource = true;
-          report('Native HLS fallback');
+          if (p2pEnabled && p2pConsent) onP2PEvent?.('p2p_fallback');
+          report('Native HLS fallback · P2P unavailable');
           video.src = source;
           video.load();
         }
