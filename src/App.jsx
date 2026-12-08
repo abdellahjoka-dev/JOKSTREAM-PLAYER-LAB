@@ -138,11 +138,8 @@ export default function App() {
   }, []);
 
   const getAnalyticsSessionId = () => {
-    try {
-      let id = sessionStorage.getItem('vistora_live_session');
-      if (!id) { id = crypto.randomUUID().replace(/-/g, ''); sessionStorage.setItem('vistora_live_session', id); }
-      return id;
-    } catch { return Math.random().toString(36).slice(2) + Date.now().toString(36); }
+    try { return crypto.randomUUID().replace(/-/g, ''); }
+    catch { return Math.random().toString(36).slice(2) + Date.now().toString(36); }
   };
 
   useEffect(() => {
