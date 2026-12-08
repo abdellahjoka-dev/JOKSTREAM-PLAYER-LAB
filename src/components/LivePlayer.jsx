@@ -237,10 +237,10 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
                 simultaneousHttpDownloads: 3,
                 p2pMaxPeers: 3,
                 webRtcOffersCount: 2,
-                highDemandTimeWindow: 20,
-                p2pNotReceivingBytesTimeoutMs: 8000,
+                highDemandTimeWindow: 12,
+                p2pNotReceivingBytesTimeoutMs: 3000,
                 p2pInactiveLoaderDestroyTimeoutMs: 12000,
-                httpNotReceivingBytesTimeoutMs: 7000,
+                httpNotReceivingBytesTimeoutMs: 5000,
                 httpErrorRetries: 3,
                 p2pErrorRetries: 1,
                 webRtcMaxMessageSize: 64 * 1024
