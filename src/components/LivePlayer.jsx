@@ -22,12 +22,40 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
   const [started, setStarted] = useState(false);
   const [diagnostic, setDiagnostic] = useState('Waiting for HLS media data');
   const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const [diagnosticLog, setDiagnosticLog] = useState([]);
+  const addLog = useCallback((event, detail = '') => {
+    const line = '[' + new Date().toISOString() + '] ' + event + (detail ? ' · ' + detail : '');
+    setDiagnosticLog(items => [...items.slice(-99), line]);
+  }, []);
   const [metrics, setMetrics] = useState({ buffer: 0, quality: 'Auto', retries: 0, peers: 0, p2p: false });
+
+  const copyDiagnostics = useCallback(async () => {
+    const text = [
+      'VISTORA LIVE DIAGNOSTICS',
+      'Channel: ' + (channel?.name || channel?.title || channel?.id || 'Unknown'),
+      'Channel ID: ' + (channel?.id || 'Unknown'),
+      'Status: ' + status,
+      'Playback: ' + (started ? 'Active' : ready ? 'Ready' : 'Not started'),
+      'Quality: ' + metrics.quality + ' | Buffer: ' + metrics.buffer + 's | Retries: ' + metrics.retries,
+      'Decoder: ' + diagnostic,
+      '',
+      ...diagnosticLog
+    ].join(String.fromCharCode(10));
+    try { await navigator.clipboard.writeText(text); addLog('COPY', 'Diagnostics copied'); }
+    catch {
+      const field = document.createElement('textarea');
+      field.value = text; field.style.position = 'fixed'; field.style.opacity = '0';
+      document.body.appendChild(field); field.select();
+      const ok = document.execCommand('copy'); field.remove();
+      addLog('COPY', ok ? 'Diagnostics copied' : 'Clipboard copy failed');
+    }
+  }, [channel, status, started, ready, metrics, diagnostic, diagnosticLog, addLog]);
 
   const report = useCallback((message) => {
     setStatus(message);
+    addLog('PLAYER STATUS', message);
     onStatus?.(message);
-  }, [onStatus]);
+  }, [onStatus, addLog]);
 
   const startPlayback = useCallback(() => {
     const video = videoRef.current;
@@ -49,8 +77,10 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
     setStarted(false);
     setDiagnostic('Waiting for HLS media data');
     setShowDiagnostics(false);
+    setDiagnosticLog([]);
+    addLog('CHANNEL SELECTED', 'ID ' + channel?.id + ' · ' + (channel?.name || channel?.title || 'Live channel'));
     setMetrics({ buffer: 0, quality: 'Auto', retries: 0, peers: 0, p2p: false });
-  }, [channel?.id]);
+  }, [channel?.id, addLog]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -112,12 +142,14 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
     };
 
     const onCanPlay = () => {
+      addLog('MEDIA EVENT', 'canplay');
       setDiagnostic('Browser reports media is ready to decode');
       setReady(true);
       playIfRequested();
     };
 
     const onPlaying = () => {
+      addLog('MEDIA EVENT', 'playing · playback started');
       clearTimeout(stallTimerRef.current);
       clearTimeout(retryTimerRef.current);
       stallTimerRef.current = null;
@@ -139,6 +171,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
     };
 
     const onWaiting = () => {
+      addLog('MEDIA EVENT', 'waiting · waiting for media data');
       if (disposed) return;
       report('Buffering · waiting for live segments');
       clearTimeout(stallTimerRef.current);
@@ -146,6 +179,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
     };
 
     const onStalled = () => {
+      addLog('MEDIA EVENT', 'stalled');
       if (disposed) return;
       clearTimeout(stallTimerRef.current);
       stallTimerRef.current = setTimeout(() => recoverStall('Stream stalled'), 18000);
@@ -156,6 +190,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
     };
 
     const onVideoError = () => {
+      addLog('HTML MEDIA ERROR', 'code=' + (video.error?.code || 0) + ' · ' + (video.error?.message || 'No browser message'));
       if (disposed) return;
       const mediaError = video.error;
       const code = mediaError?.code || 0;
@@ -177,11 +212,13 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
     const start = async () => {
       try {
         report(attempt ? 'Restoring live connection…' : 'Connecting to live stream…');
+        addLog('TICKET REQUEST', 'Requesting secure HLS stream ticket');
         const ticketResponse = await fetch('/api/stream-ticket/' + encodeURIComponent(channel.id) + '?mode=hls-aac&ext=m3u8', {
           cache: 'no-store',
           headers: { Accept: 'application/json' },
           signal: AbortSignal.timeout(20000)
         });
+        addLog('TICKET RESPONSE', 'HTTP ' + ticketResponse.status + ' · ' + (ticketResponse.ok ? 'OK' : 'FAILED'));
         const ticket = await ticketResponse.json().catch(() => ({}));
         if (!ticketResponse.ok || !ticket.url) {
           throw new Error(ticket.detail || ticket.error || 'Playback ticket HTTP ' + ticketResponse.status);
@@ -288,6 +325,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
             if (!disposed) engine.loadSource(source);
           });
           engine.on(Hls.Events.MANIFEST_PARSED, () => {
+            addLog('HLS MANIFEST', 'Parsed successfully');
             if (disposed) return;
             setDiagnostic('HLS manifest parsed; waiting for a decodable media segment');
             setReady(true);
@@ -304,6 +342,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
             }
           });
           engine.on(Hls.Events.ERROR, (_, data) => {
+            addLog('HLS ERROR', [data.type, data.details, data.reason, data.response?.code ? 'HTTP ' + data.response.code : '', 'fatal=' + data.fatal].filter(Boolean).join(' / '));
             if (disposed) return;
             const detail = data.response?.code ? ' · HTTP ' + data.response.code : '';
             const errorText = [data.type, data.details, data.reason, data.response?.code ? 'HTTP ' + data.response.code : ''].filter(Boolean).join(' / ');
@@ -396,11 +435,13 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
       </div>
     </div>
     {showDiagnostics && <div className="zest-player-diagnostics" role="status">
+      <div className="zest-diagnostic-toolbar"><strong>Channel diagnostics · {channel.name || channel.title || channel.id}</strong><button type="button" onClick={copyDiagnostics}>Copy all diagnostics</button></div>
       <span>Quality <strong>{metrics.quality}</strong></span>
       <span>Buffer <strong>{metrics.buffer.toFixed(1)}s</strong></span>
       <span>Recovery attempts <strong>{metrics.retries}</strong></span>
       <span>Playback <strong>{started ? 'Active' : ready ? 'Ready' : 'Connecting'}</strong></span>
       <span className="zest-diagnostic-line">Decoder diagnostics <strong>{diagnostic}</strong></span>
+      <div className="zest-diagnostic-log">{diagnosticLog.length ? diagnosticLog.slice(-35).map((line, index) => <div key={index}>{line}</div>) : <div>Waiting for diagnostic events…</div>}</div>
       <span>P2P peers <strong>{metrics.peers}</strong></span>
       <span>Delivery <strong>{metrics.p2p ? 'Hybrid P2P + HTTP' : p2pEnabled ? 'P2P starting' : 'HTTP HLS'}</strong></span>
       <span className="zest-p2p-disclosure">Smart P2P runs automatically when enough viewers and suitable network conditions are detected. Cached HLS segments may be shared with peers on the same channel; WebRTC can expose your public IP address to those peers. HTTP HLS remains the fallback.</span>
