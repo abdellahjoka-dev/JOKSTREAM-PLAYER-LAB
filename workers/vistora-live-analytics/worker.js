@@ -29,8 +29,8 @@ export class LiveAnalytics extends DurableObject {
      this.ctx.storage.sql.exec("INSERT INTO sessions(session_id,channel_id,started_at,last_seen) VALUES(?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET channel_id=excluded.channel_id,last_seen=excluded.last_seen",sid,ch,now,now);
      if(b.action==="join"&&!prior)this.ctx.storage.sql.exec("INSERT INTO events(ts,channel_id,session_id,type,value) VALUES(?,?,?,?,0)",now,ch,sid,"play_start");
     }else return Response.json({ok:false,error:"invalid_action"},{status:400});
-    const n=this.ctx.storage.sql.exec("SELECT COUNT(*) AS n FROM sessions WHERE channel_id=? AND last_seen>?",ch,now-55000).one().n;
-    const all=this.ctx.storage.sql.exec("SELECT COUNT(*) AS n FROM sessions WHERE last_seen>?",now-55000).one().n;
+    const n=this.ctx.storage.sql.exec("SELECT COUNT(*) AS n FROM sessions WHERE channel_id=? AND last_seen>?",ch,now-70000).one().n;
+    const all=this.ctx.storage.sql.exec("SELECT COUNT(*) AS n FROM sessions WHERE last_seen>?",now-70000).one().n;
     this.ctx.storage.sql.exec("INSERT INTO events(ts,channel_id,session_id,type,value) VALUES(?,?,?,?,?)",now,ch,sid,"viewer_snapshot",Number(n));
     this.ctx.storage.sql.exec("INSERT INTO events(ts,channel_id,session_id,type,value) VALUES(?,?,?,?,?)",now,"all",sid,"global_snapshot",Number(all));
     return Response.json({ok:true,viewers:Number(n),totalViewers:Number(all),p2pSuggested:Number(n)>=3});
@@ -46,7 +46,7 @@ export class LiveAnalytics extends DurableObject {
    const since=now-86400000;
    const byType=this.ctx.storage.sql.exec("SELECT type,COUNT(*) AS count,COALESCE(SUM(value),0) AS total FROM events WHERE ts>? AND type NOT IN ('global_snapshot','viewer_snapshot') GROUP BY type",since).toArray();
    const topChannels=this.ctx.storage.sql.exec("SELECT channel_id AS channelId,SUM(CASE WHEN type='play_start' THEN 1 ELSE 0 END) AS starts,SUM(CASE WHEN type='watch_tick' THEN value ELSE 0 END) AS watchSeconds,MAX(CASE WHEN type='viewer_snapshot' THEN value ELSE 0 END) AS peakViewers FROM events WHERE ts>? AND channel_id<>'all' GROUP BY channel_id ORDER BY starts DESC LIMIT 10",since).toArray();
-   const active=this.ctx.storage.sql.exec("SELECT COUNT(*) AS n FROM sessions WHERE last_seen>?",now-55000).one().n;
+   const active=this.ctx.storage.sql.exec("SELECT COUNT(*) AS n FROM sessions WHERE last_seen>?",now-70000).one().n;
    const peak=this.ctx.storage.sql.exec("SELECT MAX(value) AS peak FROM events WHERE ts>? AND type='global_snapshot'",since).one().peak||0;
    return Response.json({ok:true,window:"24h",generatedAt:new Date(now).toISOString(),activeViewers:Number(active),peakConcurrent:Number(peak),byType,topChannels});
   }
