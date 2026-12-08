@@ -114,7 +114,9 @@ export default function LivePlayer({ channel, onStatus }) {
 
     const onPlaying = () => {
       clearTimeout(stallTimerRef.current);
+      clearTimeout(retryTimerRef.current);
       stallTimerRef.current = null;
+      retryTimerRef.current = null;
       stableSince = Date.now();
       setStarted(true);
       report('Playing · stable connection check running');
