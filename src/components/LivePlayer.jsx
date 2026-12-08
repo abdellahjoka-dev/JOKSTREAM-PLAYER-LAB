@@ -312,7 +312,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
           report('HLS player ready · automatic recovery enabled');
         } else {
           nativeSource = true;
-          if (p2pEnabled && p2pConsent) onP2PEvent?.('p2p_fallback');
+          if (p2pEnabled) onP2PEvent?.('p2p_fallback');
           report('Native HLS fallback · P2P unavailable');
           video.src = source;
           video.load();
