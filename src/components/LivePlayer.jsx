@@ -5,7 +5,7 @@ import './LivePlayer.css';
 const isAppleMobile = /iPhone|iPad|iPod/i.test(navigator.userAgent);
 const RETRY_DELAYS = [1500, 3000, 6000, 12000, 20000, 30000];
 
-export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pConsent = false, onP2PConsentChange, onP2PEvent }) {
+export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pConsent = false, onP2PConsentChange, onP2PEvent, onPlaybackChange }) {
   const videoRef = useRef(null);
   const hlsRef = useRef(null);
   const wantsPlaybackRef = useRef(false);
@@ -119,6 +119,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
       retryTimerRef.current = null;
       stableSince = Date.now();
       setStarted(true);
+      onPlaybackChange?.(true);
       report('Playing · stable connection check running');
       clearTimeout(stableTimerRef.current);
       stableTimerRef.current = setTimeout(() => {
@@ -144,6 +145,10 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
       stallTimerRef.current = setTimeout(() => recoverStall('Stream stalled'), 18000);
     };
 
+    const onPause = () => {
+      if (!disposed && video.readyState > 0 && video.currentTime > 0) onPlaybackChange?.(false);
+    };
+
     const onVideoError = () => {
       if (!disposed) scheduleRecovery('Video playback error');
     };
@@ -153,6 +158,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
     video.addEventListener('waiting', onWaiting);
     video.addEventListener('stalled', onStalled);
     video.addEventListener('error', onVideoError);
+    video.addEventListener('pause', onPause);
     video.controls = false;
     video.playsInline = true;
     video.preload = 'auto';
@@ -325,6 +331,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
       video.removeEventListener('waiting', onWaiting);
       video.removeEventListener('stalled', onStalled);
       video.removeEventListener('error', onVideoError);
+      video.removeEventListener('pause', onPause);
       try {
         engine?.stopLoad?.();
         engine?.detachMedia?.();
@@ -337,7 +344,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
         video.load();
       }
     };
-  }, [channel?.id, attempt, report, p2pEnabled, p2pConsent, onP2PEvent]);
+  }, [channel?.id, attempt, report, p2pEnabled, p2pConsent, onP2PEvent, onPlaybackChange]);
 
   if (!channel?.id) {
     return <div className="jok-live-player zest-live-player zest-player-idle">
