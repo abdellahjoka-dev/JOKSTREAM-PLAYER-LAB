@@ -59,7 +59,7 @@ export default {async fetch(request,env){
  if(origin!==SITE&&!ALLOWED.test(origin))return new Response("Forbidden",{status:403});
  if(request.method==="OPTIONS")return new Response(null,{status:204,headers:{"access-control-allow-origin":origin,"access-control-allow-methods":"GET,POST,OPTIONS","access-control-allow-headers":"content-type","vary":"Origin"}});
  const u=new URL(request.url),stub=env.ANALYTICS.getByName("vistora-live-global");
- const response=await stub.fetch(new Request("https://analytics.internal"+u.pathname+u.search,request));
+ const method=request.method.toUpperCase();const forwarded=new Request("https://analytics.internal"+u.pathname+u.search,{method,headers:request.headers,body:method==="GET"||method==="HEAD"?undefined:request.body});const response=await stub.fetch(forwarded);
  const h=new Headers(response.headers);h.set("access-control-allow-origin",origin);h.set("access-control-allow-methods","GET,POST,OPTIONS");h.set("access-control-allow-headers","content-type");h.set("vary","Origin");
  return new Response(response.body,{status:response.status,headers:h});
 }};
