@@ -56,7 +56,7 @@ export class LiveAnalytics extends DurableObject {
 }
 export default {async fetch(request,env){
  const origin=request.headers.get("Origin")||"";
- if(origin!==SITE&&!ALLOWED.test(origin))return new Response("Forbidden",{status:403});
+ const path=new URL(request.url).pathname;const publicRead=request.method==="GET"&&(path==="/health"||path==="/stats");if(!publicRead&&origin!==SITE&&!ALLOWED.test(origin))return new Response("Forbidden",{status:403});
  if(request.method==="OPTIONS")return new Response(null,{status:204,headers:{"access-control-allow-origin":origin,"access-control-allow-methods":"GET,POST,OPTIONS","access-control-allow-headers":"content-type","vary":"Origin"}});
  const u=new URL(request.url),stub=env.ANALYTICS.getByName("vistora-live-global");
  const method=request.method.toUpperCase();const forwarded=new Request("https://analytics.internal"+u.pathname+u.search,{method,headers:request.headers,body:method==="GET"||method==="HEAD"?undefined:request.body});const response=await stub.fetch(forwarded);
