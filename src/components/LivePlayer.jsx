@@ -282,38 +282,10 @@ export default function LivePlayer({ channel, p2pEnabled = true, p2pUpload = tru
     };
   }, [channel?.id, mode, attempt, p2pEnabled, p2pUpload, onStatus]);
 
-  useEffect(() => {
-    if (!channel?.id) return undefined;
-    const reportTelemetry = () => {
-      const video = videoRef.current;
-      let bufferSeconds = 0;
-      try {
-        if (video?.buffered?.length) bufferSeconds = Math.max(0, video.buffered.end(video.buffered.length - 1) - video.currentTime);
-      } catch {}
-      const payload = {
-        clientId: telemetryClientId.current,
-        channelId: String(channel.id),
-        mode,
-        status,
-        p2pEnabled: p2pActive,
-        p2pPeers,
-        p2pDownBytes: bytes.down,
-        p2pUpBytes: bytes.up,
-        readyState: video?.readyState || 0,
-        paused: video?.paused ?? true,
-        bufferSeconds
-      };
-      fetch('/api/telemetry', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload), keepalive: true }).catch(() => {});
-    };
-    reportTelemetry();
-    const timer = setInterval(reportTelemetry, 5000);
-    return () => clearInterval(timer);
-  }, [channel?.id, mode, status, p2pActive, p2pPeers, bytes.down, bytes.up]);
-
   if (!channel?.id) {
     return <div className="jok-live-player zest-live-player zest-player-idle">
       <video ref={videoRef} playsInline preload="none"/>
-      <div className="zest-idle-overlay"><Tv size={42}/><strong>ZEST LIVE</strong><span>Select a channel to start watching</span></div>
+      <div className="zest-idle-overlay"><Tv size={42}/><strong>VISTORA LIVE</strong><span>Select a channel to start watching</span></div>
     </div>;
   }
   return <div className="jok-live-player zest-live-player">
