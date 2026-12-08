@@ -25,7 +25,7 @@ export class LiveAnalytics extends DurableObject {
    if(url.pathname==="/presence"){
     if(b.action==="leave")this.ctx.storage.sql.exec("DELETE FROM sessions WHERE session_id=?",sid);
     else if(b.action==="join"||b.action==="heartbeat"){
-     const prior=this.ctx.storage.sql.exec("SELECT session_id FROM sessions WHERE session_id=?",sid).toArray().length>0;
+     const prior=this.ctx.storage.sql.exec("SELECT session_id FROM sessions WHERE session_id=? AND last_seen>?",sid,now-70000).toArray().length>0;
      this.ctx.storage.sql.exec("INSERT INTO sessions(session_id,channel_id,started_at,last_seen) VALUES(?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET channel_id=excluded.channel_id,last_seen=excluded.last_seen",sid,ch,now,now);
      if(b.action==="join"&&!prior)this.ctx.storage.sql.exec("INSERT INTO events(ts,channel_id,session_id,type,value) VALUES(?,?,?,?,0)",now,ch,sid,"play_start");
     }else return Response.json({ok:false,error:"invalid_action"},{status:400});
