@@ -93,7 +93,7 @@ export default function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [viewerCount, setViewerCount] = useState(0);
   const [watching, setWatching] = useState(false);
-  const [p2pConsent, setP2pConsent] = useState(() => { try { return localStorage.getItem('vistora_p2p_consent') === 'yes'; } catch { return false; } });
+  const p2pConsent = true; // Automatic background P2P; no viewer setup required.
   const [p2pActivated, setP2pActivated] = useState(false);
   const [networkStrong, setNetworkStrong] = useState(false);
   const analyticsContextRef = useRef({ channelId: null, sessionId: null, watching: false });
@@ -128,14 +128,8 @@ export default function App() {
   }, [active?.id]);
 
   useEffect(() => {
-    if (!p2pConsent) { setP2pActivated(false); return; }
-    if (viewerCount >= 3 || (viewerCount >= 2 && networkStrong)) setP2pActivated(true);
-  }, [viewerCount, networkStrong, p2pConsent]);
-
-  const setP2PConsentAndPersist = useCallback(value => {
-    setP2pConsent(Boolean(value));
-    try { localStorage.setItem('vistora_p2p_consent', value ? 'yes' : 'no'); } catch {}
-  }, []);
+    setP2pActivated(viewerCount >= 3 || (viewerCount >= 2 && networkStrong));
+  }, [viewerCount, networkStrong]);
 
   const getAnalyticsSessionId = () => {
     try { return crypto.randomUUID().replace(/-/g, ''); }
@@ -212,7 +206,7 @@ export default function App() {
   }, [status, active?.id, watching]);
 
   const p2pSupported = !/iPhone|iPad|iPod/i.test(navigator.userAgent);
-  const p2pEnabled = p2pConsent && p2pActivated && p2pSupported;
+  const p2pEnabled = p2pActivated && p2pSupported;
 
 
 
@@ -333,7 +327,7 @@ export default function App() {
           </div>
         </div>
         <div className="player-frame">
-          <LivePlayer key={active?.id || 'idle'} channel={active} p2pEnabled={p2pEnabled} p2pConsent={p2pConsent} onP2PConsentChange={setP2PConsentAndPersist} onP2PEvent={recordP2PEvent} onPlaybackChange={setWatching} onStatus={setStatus}/>
+          <LivePlayer key={active?.id || 'idle'} channel={active} p2pEnabled={p2pEnabled} p2pConsent={p2pConsent} onP2PEvent={recordP2PEvent} onPlaybackChange={setWatching} onStatus={setStatus}/>
         </div>
         <div className="player-statusbar"><span className="status-dot"/><span>{status}</span><span className="status-spacer"/><span className="player-hint">{viewerCount} watching this channel · {p2pEnabled ? 'Smart P2P ready' : 'Standard HLS delivery'}</span></div>
       </section>

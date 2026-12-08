@@ -5,7 +5,7 @@ import './LivePlayer.css';
 const isAppleMobile = /iPhone|iPad|iPod/i.test(navigator.userAgent);
 const RETRY_DELAYS = [1500, 3000, 6000, 12000, 20000, 30000];
 
-export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pConsent = false, onP2PConsentChange, onP2PEvent, onPlaybackChange }) {
+export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pConsent = false, onP2PEvent, onPlaybackChange }) {
   const videoRef = useRef(null);
   const hlsRef = useRef(null);
   const wantsPlaybackRef = useRef(false);
@@ -179,7 +179,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
         const source = ticket.url;
         if (video.canPlayType('application/vnd.apple.mpegurl') && isAppleMobile) {
           nativeSource = true;
-          if (p2pEnabled && p2pConsent) onP2PEvent?.('p2p_fallback');
+          if (p2pEnabled) onP2PEvent?.('p2p_fallback');
           report('Native HLS · P2P unavailable in this browser');
           video.src = source;
           video.load();
@@ -212,7 +212,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
           };
           let HlsPlayer = Hls;
           let p2pActive = false;
-          if (p2pEnabled && p2pConsent) {
+          if (p2pEnabled) {
             try {
               const { HlsJsP2PEngine } = await import('p2p-media-loader-hlsjs');
               HlsPlayer = HlsJsP2PEngine.injectMixin(Hls);
@@ -312,7 +312,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
           report('HLS player ready · automatic recovery enabled');
         } else {
           nativeSource = true;
-          if (p2pEnabled && p2pConsent) onP2PEvent?.('p2p_fallback');
+          if (p2pEnabled) onP2PEvent?.('p2p_fallback');
           report('Native HLS fallback · P2P unavailable');
           video.src = source;
           video.load();
@@ -385,8 +385,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
             <span>Playback <strong>{started ? 'Active' : ready ? 'Ready' : 'Connecting'}</strong></span>
             <span>P2P peers <strong>{metrics.peers}</strong></span>
             <span>Delivery <strong>{metrics.p2p ? 'Hybrid P2P + HTTP' : p2pEnabled ? 'P2P starting' : 'HTTP HLS'}</strong></span>
-            <button type="button" className="zest-p2p-consent" onClick={() => onP2PConsentChange?.(!p2pConsent)}>{p2pConsent ? 'Disable P2P sharing' : 'Enable smart P2P'}</button>
-            <small className="zest-p2p-disclosure">P2P shares cached HLS segments with viewers on the same channel. WebRTC peers may see your public IP address. HTTP playback always remains available.</small>
+            <span className="zest-p2p-disclosure">Smart P2P runs automatically when enough viewers and suitable network conditions are detected. Cached HLS segments may be shared with peers on the same channel; WebRTC can expose your public IP address to those peers. HTTP HLS remains the fallback.</span>
           </div>
         </details>
         <button type="button" onClick={() => { recoveryCountRef.current = 0; setAttempt(value => value + 1); }} aria-label="Reconnect stream">↻ Reconnect</button>
