@@ -158,6 +158,12 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
       scheduleRecovery(reason);
     };
 
+    const onMediaData = (event) => {
+      const ranges = [];
+      try { for (let i = 0; i < video.buffered.length; i++) ranges.push(video.buffered.start(i).toFixed(2) + '-' + video.buffered.end(i).toFixed(2)); } catch {}
+      addLog('MEDIA EVENT', event.type + ' · readyState=' + video.readyState + ' · networkState=' + video.networkState + ' · size=' + video.videoWidth + 'x' + video.videoHeight + ' · buffered=' + (ranges.join(',') || 'none'));
+    };
+
     const onCanPlay = () => {
       addLog('MEDIA EVENT', 'canplay');
       setDiagnostic('Browser reports media is ready to decode');
@@ -217,6 +223,9 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
       scheduleRecovery('Video playback error' + (code ? ' · media code ' + code : ''));
     };
 
+    video.addEventListener('loadedmetadata', onMediaData);
+    video.addEventListener('loadeddata', onMediaData);
+    video.addEventListener('canplaythrough', onMediaData);
     video.addEventListener('canplay', onCanPlay);
     video.addEventListener('playing', onPlaying);
     video.addEventListener('waiting', onWaiting);
@@ -342,6 +351,20 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
           engine.on(Hls.Events.MEDIA_ATTACHED, () => {
             if (!disposed) engine.loadSource(source);
           });
+          engine.on(Hls.Events.FRAG_LOADING, (_, data) => {
+            if (disposed) return;
+            addLog('HLS FRAGMENT REQUEST', 'sn=' + data.frag?.sn + ' · level=' + data.frag?.level + ' · type=' + (data.frag?.type || 'main'));
+          });
+          engine.on(Hls.Events.FRAG_LOADED, (_, data) => {
+            if (disposed) return;
+            const stats = data.stats || {};
+            const elapsed = stats.loading?.start && stats.loading?.end ? Math.round(stats.loading.end - stats.loading.start) + 'ms' : 'timing unavailable';
+            addLog('HLS FRAGMENT RECEIVED', 'sn=' + data.frag?.sn + ' · bytes=' + (stats.loaded || 0) + ' · time=' + elapsed);
+          });
+          engine.on(Hls.Events.FRAG_BUFFERED, (_, data) => {
+            if (disposed) return;
+            addLog('HLS FRAGMENT BUFFERED', 'sn=' + data.frag?.sn + ' · media readyState=' + video.readyState + ' · buffered ranges=' + video.buffered.length);
+          });
           engine.on(Hls.Events.MANIFEST_PARSED, () => {
             addLog('HLS MANIFEST', 'Parsed successfully');
             if (disposed) return;
@@ -410,6 +433,9 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
       disposed = true;
       clearRecoveryTimers();
       clearInterval(metricsTimer);
+      video.removeEventListener('loadedmetadata', onMediaData);
+      video.removeEventListener('loadeddata', onMediaData);
+      video.removeEventListener('canplaythrough', onMediaData);
       video.removeEventListener('canplay', onCanPlay);
       video.removeEventListener('playing', onPlaying);
       video.removeEventListener('waiting', onWaiting);
