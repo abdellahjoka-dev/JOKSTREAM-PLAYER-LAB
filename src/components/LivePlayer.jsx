@@ -80,7 +80,6 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
     const video = videoRef.current;
     if (!video || !ready) return;
     wantsPlaybackRef.current = true;
-    video.controls = true;
     video.play().then(() => setStarted(true)).catch(() => {
       report('Stream is ready · tap Play to begin');
     });
@@ -121,7 +120,6 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
 
     const playIfRequested = () => {
       if (!wantsPlaybackRef.current || disposed) return;
-      video.controls = true;
       video.play().then(() => setStarted(true)).catch(() => {
         report('Stream connected · press Play to resume');
       });
@@ -174,6 +172,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
       stallTimerRef.current = null;
       retryTimerRef.current = null;
       stableSince = Date.now();
+      video.controls = true;
       setStarted(true);
       setDiagnostic('Video playback started successfully');
       onPlaybackChange?.(true);
@@ -346,9 +345,8 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
           engine.on(Hls.Events.MANIFEST_PARSED, () => {
             addLog('HLS MANIFEST', 'Parsed successfully');
             if (disposed) return;
-            setDiagnostic('HLS manifest parsed; waiting for a decodable media segment');
-            setReady(true);
-            report('HLS connected · adaptive quality enabled');
+            setDiagnostic('HLS manifest parsed; waiting for the first decodable media segment');
+            report('HLS playlist loaded · waiting for media data');
             playIfRequested();
           });
           engine.on(Hls.Events.LEVEL_SWITCHED, (_, data) => {
@@ -440,12 +438,14 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, p2pC
   }
 
   return <div className="jok-live-player zest-live-player">
-    <video ref={videoRef} controls={started} playsInline preload="auto" />
-    {!started && <button className="zest-start-overlay" type="button" onClick={startPlayback} disabled={!ready}>
-      <span className="zest-start-icon"><Play size={24} fill="currentColor" /></span>
-      <strong>{ready ? 'PLAY CHANNEL' : 'CONNECTING TO STREAM…'}</strong>
-      <small>{ready ? 'Tap to start · automatic recovery is enabled' : 'The player is preparing a secure live connection'}</small>
-    </button>}
+    <div className="zest-video-stage">
+      <video ref={videoRef} controls={started} playsInline preload="auto" />
+      {!started && <button className="zest-start-overlay" type="button" onClick={startPlayback} disabled={!ready}>
+        <span className="zest-start-icon"><Play size={24} fill="currentColor" /></span>
+        <strong>{ready ? 'PLAY CHANNEL' : 'WAITING FOR VIDEO'}</strong>
+        <small>{ready ? 'Tap to start · automatic recovery is enabled' : 'Preparing the first playable segment'}</small>
+      </button>}
+    </div>
     <div className="jok-live-player-actions">
       <span role="status">{status}</span>
       <div className="zest-player-action-buttons">
