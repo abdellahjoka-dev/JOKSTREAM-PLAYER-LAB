@@ -19,7 +19,8 @@
     "p2p-media-loader-hlsjs": "4.0.0",
     "ws": "^8.18.3",
     "lucide-react": "^0.468.0",
-    "shaka-player": "^5.3.7"
+    "shaka-player": "^5.3.7",
+    "movi-player": "^0.4.1"
   },
   "devDependencies": {}
 }
