@@ -69,7 +69,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, onP2
 
   const copyDiagnostics = useCallback(async () => {
     const text = [
-      'VISTORA LIVE · SHAKA PLAYER DIAGNOSTICS',
+      'VISTORA LIVE · PLAYER COMPARISON',
       'Channel: ' + (channel?.name || channel?.title || channel?.id || 'Unknown'),
       'Channel ID: ' + (channel?.id || 'Unknown'),
       'Status: ' + status,
@@ -446,7 +446,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, onP2
       if (moviPlayerRef.current === element) moviPlayerRef.current = null;
       host.replaceChildren();
     };
-  }, [engine, channel?.id, report, addLog, onPlaybackChange]);
+  }, [engine, channel?.id, attempt, report, addLog, onPlaybackChange]);
 
   const chooseQuality = (value) => {
     setSelectedQuality(value);
@@ -495,7 +495,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, onP2
       {!started && <button className="zest-start-overlay" type="button" onClick={startPlayback} disabled={!ready}>
         <span className="zest-start-icon"><Play size={24} fill="currentColor" /></span>
         <strong>{ready ? 'PLAY CHANNEL' : 'WAITING FOR VIDEO'}</strong>
-        <small>{ready ? 'Tap to start · Shaka recovery is enabled' : 'Preparing the first playable segment'}</small>
+        <small>{ready ? (engine === 'shaka' ? 'SERVER 1 · Shaka ready' : 'SERVER 2 · Movi ready') : 'Preparing the first playable segment'}</small>
       </button>}
     </div>
     {engine === 'shaka' && <div className="zest-shaka-controls">
