@@ -54,3 +54,51 @@
 .zest-simple-diagnostics{display:block;padding:8px 12px;background:#080a0b;border-top:1px solid #ffd21f22;color:#b9ad8b;font-size:11px;line-height:1.5;overflow-wrap:anywhere}
 .zest-simple-diagnostics strong,.zest-copy-message{color:#ffd21f}
 @media(max-width:640px){.zest-player-action-buttons .zest-copy-diagnostics-button,.zest-player-action-buttons .zest-reconnect-button{min-height:42px;font-size:12px;padding:9px 13px}.zest-simple-diagnostics{font-size:10px;padding:8px}}
+
+/* Keep the start affordance strictly inside the video viewport. */
+.zest-video-stage{
+  position:relative;
+  width:100%;
+  aspect-ratio:16/9;
+  min-height:180px;
+  max-height:70vh;
+  overflow:hidden;
+  flex:none;
+  background:#000;
+}
+.zest-live-player .zest-video-stage video{
+  display:block;
+  width:100%;
+  height:100%;
+  min-height:0;
+  max-height:none;
+  aspect-ratio:auto;
+  flex:none;
+  object-fit:contain;
+}
+.zest-video-stage .zest-start-overlay{
+  position:absolute;
+  inset:0;
+  width:100%;
+  height:100%;
+  margin:0;
+  padding:16px;
+  gap:9px;
+  background:linear-gradient(180deg,#0005 0%,#0002 45%,#0009 100%);
+}
+.zest-video-stage .zest-start-icon{
+  width:58px;
+  height:58px;
+  flex:none;
+}
+.zest-video-stage .zest-start-overlay strong{
+  font-size:clamp(11px,2.4vw,14px);
+}
+.zest-video-stage .zest-start-overlay small{
+  max-width:90%;
+  line-height:1.45;
+}
+@media(max-width:640px){
+  .zest-video-stage{min-height:165px}
+  .zest-video-stage .zest-start-icon{width:54px;height:54px}
+}
