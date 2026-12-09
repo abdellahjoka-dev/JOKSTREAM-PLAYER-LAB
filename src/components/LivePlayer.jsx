@@ -158,6 +158,30 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, onP2
       scheduleRecovery('Browser media error');
     };
 
+    const readHlsHealth = () => {
+      const healthUrl = 'https://vistora-live-hls.abdonarjah.workers.dev/health?channel=' + encodeURIComponent(channel.id);
+      fetch(healthUrl, { cache: 'no-store', signal: AbortSignal.timeout(7000) })
+        .then(async response => {
+          const data = await response.json().catch(() => ({}));
+          const snapshot = {
+            httpStatus: response.status,
+            running: data.running,
+            storedRunning: data.storedRunning,
+            pumpActive: data.pumpActive,
+            segments: data.segments,
+            freshSegments: data.freshSegments,
+            sourceAgeMs: data.sourceAgeMs,
+            lastSegmentAgeMs: data.lastSegmentAgeMs,
+            lastSegmentBytes: data.lastSegmentBytes,
+            audioType: data.audioType,
+            videoPid: data.videoPid,
+            lastError: data.lastError
+          };
+          addLog('HLS WORKER HEALTH', JSON.stringify(snapshot));
+        })
+        .catch(error => addLog('HLS WORKER HEALTH', 'Health request failed: ' + (error?.message || 'unknown')));
+    };
+
     const onShakaError = (event) => {
       const error = event.detail || event;
       const message = 'Shaka error code=' + (error.code || 'unknown') +
@@ -203,6 +227,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, onP2
         addLog('SHAKA HTTP DETAILS', 'No structured HTTP response details were supplied by Shaka');
       }
       if (error.severity === shaka.util.Error.Severity.CRITICAL) {
+        readHlsHealth();
         scheduleRecovery('Shaka streaming error');
       }
     };
@@ -290,6 +315,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, onP2
           const message = error?.message || 'Unknown player setup error';
           setDiagnostic(message);
           addLog('SETUP ERROR', message);
+          readHlsHealth();
           if (error?.code || error?.data) {
             const data = Array.isArray(error.data) ? error.data.map((value, index) => {
               if (index === 0 && typeof value === 'string') {
