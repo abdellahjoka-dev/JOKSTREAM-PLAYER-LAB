@@ -1,12 +1,16 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Tv, Play, Copy, RefreshCw } from 'lucide-react';
 import shaka from 'shaka-player';
+import 'movi-player';
 import './LivePlayer.css';
 
 const RETRY_DELAYS = [1500, 3000, 6000, 12000, 20000, 30000];
 
 export default function LivePlayer({ channel, onStatus, p2pEnabled = false, onP2PEvent, onPlaybackChange }) {
   const videoRef = useRef(null);
+  const moviHostRef = useRef(null);
+  const moviPlayerRef = useRef(null);
+  const [engine, setEngine] = useState('shaka');
   const playerRef = useRef(null);
   const retryTimerRef = useRef(null);
   const stallTimerRef = useRef(null);
@@ -50,12 +54,18 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, onP2
 
   const startPlayback = useCallback(() => {
     const video = videoRef.current;
-    if (!video || !ready) return;
+    if (!ready) return;
+    if (engine === 'movi') {
+      const player = moviPlayerRef.current;
+      player?.play?.().then?.(() => setStarted(true)).catch?.(() => report('Stream ready · use Movi Player controls'));
+      return;
+    }
+    if (!video) return;
     wantsPlaybackRef.current = true;
     video.play().then(() => setStarted(true)).catch(() => {
       report('Stream is ready · tap Play to begin');
     });
-  }, [ready, report]);
+  }, [ready, report, engine]);
 
   const copyDiagnostics = useCallback(async () => {
     const text = [
@@ -65,7 +75,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, onP2
       'Status: ' + status,
       'Playback: ' + (started ? 'Playing' : ready ? 'Ready' : 'Not started'),
       'Buffer: ' + buffer + 's · Quality: ' + selectedQuality,
-      'Engine: Shaka Player ' + (shaka.version || '5.x'),
+      'Engine: ' + (engine === 'shaka' ? 'SERVER 1 · Shaka Player ' + (shaka.version || '5.x') : 'SERVER 2 · Movi Player'),
       'Decoder: ' + diagnostic,
       '',
       ...logs
@@ -77,7 +87,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, onP2
     } catch {
       setCopyMessage('Copy was blocked by the browser.');
     }
-  }, [channel, status, started, ready, buffer, selectedQuality, diagnostic, logs, addLog]);
+  }, [channel, status, started, ready, buffer, selectedQuality, diagnostic, logs, addLog, engine]);
 
   useEffect(() => {
     retryCountRef.current = 0;
@@ -93,13 +103,13 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, onP2
     setSelectedText('off');
     setCopyMessage('');
     if (p2pEnabled) onP2PEvent?.('p2p_fallback');
-    addLog('ENGINE SELECTED', 'Shaka Player · independent HLS engine');
+    addLog('ENGINE SELECTED', engine === 'shaka' ? 'SERVER 1 · Shaka Player' : 'SERVER 2 · Movi Player');
     addLog('CHANNEL SELECTED', 'ID ' + channel?.id + ' · ' + (channel?.name || channel?.title || 'Live channel'));
-  }, [channel?.id, p2pEnabled, onP2PEvent, addLog]);
+  }, [channel?.id, p2pEnabled, onP2PEvent, addLog, engine]);
 
   useEffect(() => {
     const video = videoRef.current;
-    if (!video || !channel?.id) return undefined;
+    if (!video || !channel?.id || engine !== 'shaka') return undefined;
 
     let disposed = false;
     let player = null;
@@ -363,7 +373,80 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, onP2
       video.removeAttribute('src');
       video.load();
     };
-  }, [channel?.id, attempt, report, addLog, onPlaybackChange, scheduleRecovery]);
+  }, [channel?.id, attempt, report, addLog, onPlaybackChange, scheduleRecovery, engine]);
+
+
+  // SERVER 2: Movi Player uses its own browser-side adaptive playback pipeline.
+  useEffect(() => {
+    if (engine !== 'movi' || !channel?.id || !moviHostRef.current) return undefined;
+    let disposed = false;
+    let element = null;
+    const host = moviHostRef.current;
+    setReady(false);
+    setStarted(false);
+    setDiagnostic('Movi Player is preparing the HLS stream');
+    const onPlaying = () => {
+      if (disposed) return;
+      setStarted(true); setReady(true); setDiagnostic('Movi Player is rendering video');
+      onPlaybackChange?.(true); report('Playing · SERVER 2 · Movi Player');
+    };
+    const onWaiting = () => { if (!disposed) report('Buffering · SERVER 2 · Movi Player'); };
+    const onError = (event) => {
+      if (disposed) return;
+      const detail = event?.detail;
+      const message = detail?.message || detail?.error?.message || 'Movi Player playback error';
+      setDiagnostic(String(message).slice(0, 240));
+      addLog('MOVI ERROR', String(message).slice(0, 240));
+      report('SERVER 2 failed · try SERVER 1');
+    };
+    const start = async () => {
+      try {
+        report('Connecting · SERVER 2 · Movi Player');
+        const response = await fetch('/api/stream-ticket/' + encodeURIComponent(channel.id) + '?mode=hls-aac&ext=m3u8', {
+          cache: 'no-store', headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(20000)
+        });
+        const ticket = await response.json().catch(() => ({}));
+        if (!response.ok || !ticket.url) throw new Error(ticket.detail || ticket.error || 'Playback ticket HTTP ' + response.status);
+        if (disposed) return;
+        element = document.createElement('movi-player');
+        element.setAttribute('src', ticket.url);
+        element.setAttribute('controls', '');
+        element.setAttribute('playsinline', '');
+        element.setAttribute('autoplay', '');
+        element.style.width = '100%';
+        element.style.height = '100%';
+        element.style.display = 'block';
+        element.addEventListener('playing', onPlaying);
+        element.addEventListener('waiting', onWaiting);
+        element.addEventListener('error', onError);
+        moviPlayerRef.current = element;
+        host.replaceChildren(element);
+        setReady(true);
+        setDiagnostic('HLS URL supplied to Movi Player · awaiting decodable media');
+        report('HLS supplied · SERVER 2 · Movi Player');
+      } catch (error) {
+        if (!disposed) {
+          setDiagnostic(error?.message || 'Movi setup failed');
+          addLog('MOVI SETUP ERROR', error?.message || 'Unknown error');
+          report('SERVER 2 setup failed · try SERVER 1');
+        }
+      }
+    };
+    start();
+    return () => {
+      disposed = true;
+      if (element) {
+        element.removeEventListener('playing', onPlaying);
+        element.removeEventListener('waiting', onWaiting);
+        element.removeEventListener('error', onError);
+        try { element.pause?.(); } catch {}
+        element.removeAttribute('src');
+        element.remove();
+      }
+      if (moviPlayerRef.current === element) moviPlayerRef.current = null;
+      host.replaceChildren();
+    };
+  }, [engine, channel?.id, report, addLog, onPlaybackChange]);
 
   const chooseQuality = (value) => {
     setSelectedQuality(value);
@@ -403,15 +486,19 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, onP2
   }
 
   return <div className="jok-live-player zest-live-player">
+    <div className="zest-engine-switch" role="group" aria-label="Player engine">
+      <button type="button" className={engine === 'shaka' ? 'active' : ''} onClick={() => setEngine('shaka')}>SERVER 1 · SHAKA</button>
+      <button type="button" className={engine === 'movi' ? 'active' : ''} onClick={() => setEngine('movi')}>SERVER 2 · MOVI</button>
+    </div>
     <div className="zest-video-stage">
-      <video ref={videoRef} playsInline preload="auto" />
+      {engine === 'shaka' ? <video ref={videoRef} playsInline preload="auto" /> : <div ref={moviHostRef} className="zest-movi-host" />}
       {!started && <button className="zest-start-overlay" type="button" onClick={startPlayback} disabled={!ready}>
         <span className="zest-start-icon"><Play size={24} fill="currentColor" /></span>
         <strong>{ready ? 'PLAY CHANNEL' : 'WAITING FOR VIDEO'}</strong>
         <small>{ready ? 'Tap to start · Shaka recovery is enabled' : 'Preparing the first playable segment'}</small>
       </button>}
     </div>
-    <div className="zest-shaka-controls">
+    {engine === 'shaka' && <div className="zest-shaka-controls">
       <label>Quality
         <select value={selectedQuality} onChange={event => chooseQuality(event.target.value)}>
           <option value="auto">Auto</option>
@@ -424,7 +511,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, onP2
           {textTracks.map(track => <option key={track.id} value={String(track.id)}>{track.language || 'Track'} {track.kind ? '· ' + track.kind : ''}</option>)}
         </select>
       </label>
-    </div>
+    </div>}
     <div className="jok-live-player-actions">
       <span role="status">{status}</span>
       <div className="zest-player-action-buttons">
@@ -434,7 +521,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, onP2
     </div>
     <div className="zest-simple-diagnostics" role="status" aria-live="polite">
       <span>Playback: <strong>{started ? 'Playing' : ready ? 'Ready' : 'Connecting'}</strong></span>
-      <span> · Buffer: {buffer}s · Shaka Player</span>
+      <span> · Buffer: {buffer}s · {engine === 'shaka' ? 'SERVER 1 · Shaka' : 'SERVER 2 · Movi'}</span>
       <span> · {diagnostic}</span>
       {copyMessage && <span className="zest-copy-message"> · {copyMessage}</span>}
     </div>
