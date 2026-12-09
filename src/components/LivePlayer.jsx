@@ -165,6 +165,20 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, onP2
         ' severity=' + (error.severity || 'unknown');
       setDiagnostic(message);
       addLog('SHAKA ERROR', message);
+      // TIMEOUT (1003): retain request URI without query parameters and request type
+      // so diagnostics identify the stalled HLS manifest/segment without exposing ticket tokens.
+      if (Array.isArray(error.data) && error.data.length) {
+        const details = error.data.map((value, index) => {
+          if (index === 0 && typeof value === 'string') {
+            try {
+              const uri = new URL(value);
+              return uri.origin + uri.pathname;
+            } catch { return '[unparseable request URI]'; }
+          }
+          return value;
+        });
+        addLog('SHAKA ERROR DATA', JSON.stringify(details));
+      }
       if (error.severity === shaka.util.Error.Severity.CRITICAL) {
         scheduleRecovery('Shaka streaming error');
       }
