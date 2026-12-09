@@ -1,13 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Tv, Play, Copy, RefreshCw } from 'lucide-react';
 import shaka from 'shaka-player';
-import * as muxModule from 'mux.js';
 import './LivePlayer.css';
-
-// Shaka uses mux.js to transmux MPEG-TS HLS segments to fMP4 for MSE browsers.
-if (typeof window !== 'undefined') {
-  window.muxjs = muxModule.default || muxModule;
-}
 
 const RETRY_DELAYS = [1500, 3000, 6000, 12000, 20000, 30000];
 
@@ -179,7 +173,8 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, onP2
     video.addEventListener('playing', onPlaying);
     video.addEventListener('waiting', onWaiting);
     video.addEventListener('error', onMediaError);
-    video.addEventListener('loadedmetadata', () => addLog('MEDIA', 'Metadata loaded · ' + video.videoWidth + 'x' + video.videoHeight));
+    const onLoadedMetadata = () => addLog('MEDIA', 'Metadata loaded · ' + video.videoWidth + 'x' + video.videoHeight);
+    video.addEventListener('loadedmetadata', onLoadedMetadata);
 
     const start = async () => {
       try {
@@ -242,7 +237,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, onP2
         video.controls = true;
         video.playsInline = true;
         video.preload = 'auto';
-        addLog('SHAKA', 'Player attached · MPEG-TS transmuxing enabled through mux.js');
+        addLog('SHAKA', 'Player attached · MPEG-TS transmuxing enabled by Shaka');
         await player.load(ticket.url);
         if (disposed) return;
         refreshTracks();
@@ -281,6 +276,7 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, onP2
       video.removeEventListener('playing', onPlaying);
       video.removeEventListener('waiting', onWaiting);
       video.removeEventListener('error', onMediaError);
+      video.removeEventListener('loadedmetadata', onLoadedMetadata);
       try { player?.destroy(); } catch {}
       if (playerRef.current === player) playerRef.current = null;
       video.pause();
