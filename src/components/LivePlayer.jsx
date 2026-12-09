@@ -165,19 +165,42 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, onP2
         ' severity=' + (error.severity || 'unknown');
       setDiagnostic(message);
       addLog('SHAKA ERROR', message);
-      // TIMEOUT (1003): retain request URI without query parameters and request type
-      // so diagnostics identify the stalled HLS manifest/segment without exposing ticket tokens.
+      // Capture Shaka's structured HTTP failure details while stripping URL query strings
+      // and response bodies so ticket credentials and provider payloads are never copied.
       if (Array.isArray(error.data) && error.data.length) {
-        const details = error.data.map((value, index) => {
-          if (index === 0 && typeof value === 'string') {
-            try {
-              const uri = new URL(value);
-              return uri.origin + uri.pathname;
-            } catch { return '[unparseable request URI]'; }
+        const safeUri = value => {
+          if (typeof value !== 'string') return undefined;
+          try { const uri = new URL(value); return uri.origin + uri.pathname; }
+          catch { return '[unparseable request URI]'; }
+        };
+        const safeDetails = error.data.map((value, index) => {
+          if (index === 0 && typeof value === 'string') return { requestUri: safeUri(value) };
+          if (value && typeof value === 'object' && !Array.isArray(value)) {
+            const headers = value.headers || {};
+            const contentType = typeof headers.get === 'function'
+              ? headers.get('content-type')
+              : headers['content-type'] || headers['Content-Type'];
+            return {
+              responseUri: safeUri(value.uri || value.url),
+              httpStatus: value.status ?? value.statusCode ?? value.code,
+              statusText: value.statusText,
+              contentType: contentType || undefined
+            };
           }
-          return value;
+          if (typeof value === 'number') return { dataValue: value };
+          if (typeof value === 'string') return { dataValue: value.slice(0, 120) };
+          return { dataType: typeof value };
         });
-        addLog('SHAKA ERROR DATA', JSON.stringify(details));
+        const requestTypeNames = ['MANIFEST', 'SEGMENT', 'LICENSE', 'APP', 'TIMING'];
+        const requestType = error.data.find(value => typeof value === 'number' && value >= 0 && value <= 4);
+        addLog('SHAKA HTTP DETAILS', JSON.stringify({
+          code: error.code,
+          category: error.category,
+          requestType: requestType == null ? 'unknown' : requestTypeNames[requestType],
+          details: safeDetails
+        }));
+      } else {
+        addLog('SHAKA HTTP DETAILS', 'No structured HTTP response details were supplied by Shaka');
       }
       if (error.severity === shaka.util.Error.Severity.CRITICAL) {
         scheduleRecovery('Shaka streaming error');
@@ -267,6 +290,23 @@ export default function LivePlayer({ channel, onStatus, p2pEnabled = false, onP2
           const message = error?.message || 'Unknown player setup error';
           setDiagnostic(message);
           addLog('SETUP ERROR', message);
+          if (error?.code || error?.data) {
+            const data = Array.isArray(error.data) ? error.data.map((value, index) => {
+              if (index === 0 && typeof value === 'string') {
+                try { const uri = new URL(value); return { requestUri: uri.origin + uri.pathname }; }
+                catch { return { requestUri: '[unparseable request URI]' }; }
+              }
+              if (value && typeof value === 'object') return {
+                httpStatus: value.status ?? value.statusCode ?? value.code,
+                statusText: value.statusText,
+                responseUri: typeof (value.uri || value.url) === 'string'
+                  ? (() => { try { const u = new URL(value.uri || value.url); return u.origin + u.pathname; } catch { return '[unparseable request URI]'; } })()
+                  : undefined
+              };
+              return typeof value === 'number' ? { dataValue: value } : { dataType: typeof value };
+            }) : [];
+            addLog('SETUP ERROR DETAILS', JSON.stringify({ code: error.code, category: error.category, severity: error.severity, data }));
+          }
           scheduleRecovery('Shaka setup failed');
         }
       }
