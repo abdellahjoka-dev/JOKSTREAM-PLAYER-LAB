@@ -87,6 +87,32 @@ export default function LivePlayer({
     let element = null;
     let video = null;
 
+    let healthChecked = false;
+    const inspectStreamHealth = async () => {
+      if (healthChecked || disposed) return;
+      healthChecked = true;
+      try {
+        const response = await fetch('/api/stream-health/' + encodeURIComponent(channel.id), { cache: 'no-store' });
+        const result = await response.json().catch(() => ({}));
+        const health = result.health || {};
+        const summary = {
+          upstreamStatus: result.upstreamStatus ?? null,
+          running: health.running ?? null,
+          freshSegments: health.freshSegments ?? null,
+          segments: health.segments ?? null,
+          lastSegmentAgeMs: health.lastSegmentAgeMs ?? null,
+          lastSegmentBytes: health.lastSegmentBytes ?? null,
+          videoPid: health.videoPid ?? null,
+          audioType: health.audioType ?? null,
+          lastError: health.lastError ?? result.error ?? null
+        };
+        addLog('HLS SOURCE HEALTH', JSON.stringify(summary));
+        if (summary.lastError) setDiagnostic(('HLS source: ' + summary.lastError).slice(0, 240));
+      } catch (error) {
+        addLog('HLS SOURCE HEALTH ERROR', error?.message || 'Health check failed');
+      }
+    };
+
     const setPlaybackStarted = value => {
       if (disposed) return;
       setStarted(value);
@@ -146,7 +172,7 @@ export default function LivePlayer({
             const data = event.detail || {};
             const message = 'Shaka error ' + (data.code || 'unknown') + ' · ' + (data.message || data.category || 'stream failure');
             setDiagnostic(message.slice(0, 240));
-            report(message, 'SHAKA ERROR');
+            report(message, 'SHAKA ERROR');\n            inspectStreamHealth();
           });
           player.configure({
             streaming: {
