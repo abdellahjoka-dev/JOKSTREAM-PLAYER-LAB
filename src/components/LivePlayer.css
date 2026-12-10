@@ -102,3 +102,14 @@
   .zest-video-stage{min-height:165px}
   .zest-video-stage .zest-start-icon{width:54px;height:54px}
 }
+
+
+/* Manual dual-engine selector: keep both players visually consistent. */
+.zest-player-switcher{display:flex;gap:8px;flex-wrap:wrap;padding:9px 10px;background:#090b0d;border-bottom:1px solid #ffd21f2b}
+.zest-player-switcher button{display:flex;align-items:center;gap:8px;min-height:38px;padding:8px 13px;border:1px solid #ffd21f4d;border-radius:8px;background:#111416;color:#c9bd9a;font-size:11px;font-weight:800;letter-spacing:.04em}
+.zest-player-switcher button span{font-weight:600;color:#a89b77;letter-spacing:0}
+.zest-player-switcher button.is-active{border-color:#ffd21f;background:#ffd21f18;color:#ffe27a;box-shadow:0 0 14px #ffd21f20}
+.zest-player-switcher button.is-active span{color:#f4d77e}
+.zest-video-stage>movi-player{display:block;width:100%;height:100%;min-height:180px;background:#000;--movi-primary:#ffd21f;--movi-primary-light:#ffe36a;--movi-primary-dark:#b98a00}
+.zest-movi-waiting{position:absolute;z-index:3;inset:0;display:flex;align-items:center;justify-content:center;gap:10px;background:#0009;color:#f2d16d;font-size:12px;pointer-events:none}
+@media(max-width:640px){.zest-player-switcher{gap:6px;padding:8px}.zest-player-switcher button{flex:1 1 145px;justify-content:center;padding:8px 7px;font-size:10px}.zest-player-switcher button span{font-size:10px}}

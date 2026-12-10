@@ -107,6 +107,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{ou
 .tile-play{width:25px;height:25px;flex:none;display:grid;place-items:center;border:1px solid #ffd42a40;border-radius:50%;color:var(--gold);opacity:.75}
 .channel-tile.is-active .tile-play{background:var(--gold);color:#14130e;opacity:1}
 .load-more{min-height:38px;flex:none;display:flex;align-items:center;justify-content:center;gap:8px;border:0;border-top:1px solid #ffffff12;background:#ffffff04;color:var(--gold);font-size:10px}
+.catalog-pagination{min-height:48px;flex:none;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 11px;border-top:1px solid #ffffff12;background:#ffffff04}.catalog-pagination>span{color:#a7a9a8;font-size:10px;font-variant-numeric:tabular-nums}.catalog-pagination .refresh-button{height:32px}
 .rotate-down{transform:rotate(90deg)}
 .panel-empty{padding:25px 12px;color:#7e8385;font-size:10px;text-align:center}.panel-empty.wide{grid-column:1/-1}
 .catalog-progress{display:flex;align-items:center;justify-content:center;gap:10px;padding:18px;color:#c9b46b;font-size:10px}
