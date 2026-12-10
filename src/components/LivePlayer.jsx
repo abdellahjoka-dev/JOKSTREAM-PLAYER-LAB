@@ -217,7 +217,7 @@ export default function LivePlayer({
       }
       if (element) {
         for (const name of ['loadeddata', 'canplay', 'playing', 'waiting', 'stalled', 'pause', 'error']) element.removeEventListener(name, handleMediaEvent);
-        try { element.pause?.(); element.removeAttribute('src'); } catch {}
+        try { const paused = element.pause?.(); paused?.catch?.(() => {}); element.removeAttribute('src'); } catch {}
       }
       if (player) {
         player.destroy().catch(() => {});
@@ -233,7 +233,8 @@ export default function LivePlayer({
         report('Tap Play again to begin playback');
       });
     } else if (selectedPlayer === 'movi' && moviRef.current) {
-      moviRef.current.play?.().catch?.(() => {});
+      const playing = moviRef.current.play?.();
+      playing?.catch?.(() => {});
     }
   }, [selectedPlayer, report]);
 
