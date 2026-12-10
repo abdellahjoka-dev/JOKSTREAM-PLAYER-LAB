@@ -261,7 +261,7 @@ export default function App() {
       const unique = [...new Map(normalized.map(row => [row.id, row])).values()]
         .sort((a,b) => a.categoryName.localeCompare(b.categoryName) || a.name.localeCompare(b.name));
       setChannels(unique);
-      setSelectedGroup(current => current === 'All channels' || categories.some(item => (item.category_name || item.name) === current) ? current : 'All channels');
+      setSelectedGroup(current => ['All channels', 'News', 'Sports', 'Other'].includes(current) || unique.some(channel => channel.categoryName === current) ? current : 'All channels');
       setStatus('Connected · ' + unique.length.toLocaleString() + ' channels available');
     } catch (exception) {
       const reason = exception?.message || 'Unknown connection error';
