@@ -173,7 +173,8 @@ export default function LivePlayer({
             const data = event.detail || {};
             const message = 'Shaka error ' + (data.code || 'unknown') + ' · ' + (data.message || data.category || 'stream failure');
             setDiagnostic(message.slice(0, 240));
-            report(message, 'SHAKA ERROR');\n            inspectStreamHealth();
+            report(message, 'SHAKA ERROR');
+            inspectStreamHealth();
           });
           player.configure({
             streaming: {
