@@ -8,29 +8,41 @@ import LivePlayer from './components/LivePlayer.jsx';
 import LiveStats from './components/LiveStats.jsx';
 
 const PAGE_SIZE = 250;
-const PLAYLIST_ORDER = ['All channels', 'USA News', 'US & UK', 'Sports', 'Countries', 'Other'];
+const PLAYLIST_ORDER = ['All channels', 'News', 'Sports', 'Countries', 'Other'];
 const OTT_RE = /netflix|amazon prime|prime video|disney\+?|hbo|max originals|apple tv|paramount|peacock|crunchyroll|vod|movie|movies|series|cinema/i;
-const NEWS_RE = /news|cnn|fox news|msnbc|abc news|cbs news|nbc news|sky news|bbc news|newsmax|bloomberg|cnbc|al jazeera english/i;
-const US_NEWS_RE = /cnn|fox news|msnbc|abc news|cbs news|nbc news|newsmax|bloomberg|cnbc|usa|united states|america/i;
-const ENGLISH_RE = /bbc|sky|itv|channel 4|channel 5|uk|united kingdom|british|usa|us tv|american|abc|cbs|nbc|fox|pbs|pluto/i;
-const SPORTS_RE = /sport|espn|fox sports|sky sports|bein|dazn|tnt sports|eurosport|f1|formula 1|nfl|nba|mlb|nhl|ufc|wwe/i;
+const NEWS_RE = /news|cnn|fox news|msnbc|abc news|cbs news|nbc news|sky news|bbc news|newsmax|bloomberg|cnbc|al jazeera|al arabiya|france 24|france24|euronews|dw news|deutsche welle|sky news arabia|arab news|times now|ndtv|india today/i;
+const SPORTS_RE = /sport|espn|fox sports|sky sports|bein|dazn|tnt sports|eurosport|f1|formula 1|nfl|nba|mlb|nhl|ufc|wwe|cricket|tennis|golf|motorsport/i;
+function cleanLabel(value) {
+  return String(value || '')
+    .replace(/\b(?:24\s*\/\s*7|24\s*x\s*7|24\s*-\s*7|24\s*hours?(?:\s*a\s*day)?)\b/gi, '')
+    .replace(/[|•]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/^[-–—\s]+|[-–—\s]+$/g, '')
+    .trim();
+}
 function playlistFor(channel) {
   const value = (channel.name + ' ' + channel.categoryName).toLowerCase();
   if (OTT_RE.test(value)) return 'Other';
-  if (NEWS_RE.test(value)) return US_NEWS_RE.test(value) ? 'USA News' : 'US & UK';
+  if (NEWS_RE.test(value)) return 'News';
   if (SPORTS_RE.test(value)) return 'Sports';
-  if (ENGLISH_RE.test(value)) return 'US & UK';
   return 'Countries';
 }
-function featuredRank(channel) {
-  const name = channel.name.toLowerCase();
-  const featured = ['sky news', 'bbc news', 'cnn', 'fox news', 'bbc one', 'bbc two', 'sky showcase', 'itv1', 'abc', 'nbc', 'cbs', 'espn'];
-  const index = featured.findIndex(item => name.includes(item));
-  return index < 0 ? 99 : index;
-}
-function compareFeatured(a, b) {
-  const tier = PLAYLIST_ORDER.indexOf(playlistFor(a)) - PLAYLIST_ORDER.indexOf(playlistFor(b));
-  return tier || featuredRank(a) - featuredRank(b) || a.name.localeCompare(b.name);
+function fallbackLogo(name) {
+  const value = String(name || '').toLowerCase();
+  const brands = [
+    [/\bcnn\b/, 'cnn.com'], [/\bbbc\b/, 'bbc.com'], [/\bsky\b/, 'sky.com'],
+    [/\bfox news\b/, 'foxnews.com'], [/\bmsnbc\b/, 'msnbc.com'], [/\babc\b/, 'abc.com'],
+    [/\bcbs\b/, 'cbs.com'], [/\bnbc\b/, 'nbc.com'], [/\bespn\b/, 'espn.com'],
+    [/\bbein\b/, 'bein.com'], [/\b(al jazeera|aljazeera)\b/, 'aljazeera.com'],
+    [/\bfrance ?24\b/, 'france24.com'], [/\beuronews\b/, 'euronews.com'],
+    [/\bbloomberg\b/, 'bloomberg.com'], [/\bcnbc\b/, 'cnbc.com'],
+    [/\b(dw news|deutsche welle)\b/, 'dw.com'], [/\bnewsmax\b/, 'newsmax.com']
+  ];
+  const match = brands.find(([pattern]) => pattern.test(value));
+  if (match) return 'https://www.google.com/s2/favicons?domain=' + match[1] + '&sz=128';
+  const initials = String(name || 'TV').trim().split(/\s+/).slice(0, 2).map(part => part[0] || '').join('').toUpperCase() || 'TV';
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect width="128" height="128" rx="22" fill="#17191e"/><rect x="4" y="4" width="120" height="120" rx="19" fill="none" stroke="#c49a37" stroke-width="3"/><text x="64" y="76" text-anchor="middle" font-family="Arial,sans-serif" font-size="42" font-weight="700" fill="#f2d16d">' + initials.replace(/[^A-Z0-9]/g, '') + '</text></svg>';
+  return 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(svg);
 }
 const VISIBLE_STEP = 120;
 const ADULT = /(adult|xxx|porn|porno|erotic|erotica|playboy|brazzers|hustler|dorcel|penthouse|18\\s*\\+|للكبار|للبالغين|اباحي|إباحي|بورنو|بورن|سكس|جنسي|جنسية|عري)/i;
@@ -77,11 +89,12 @@ function focusByDirection(event) {
 export default function App() {
   const [channels, setChannels] = useState([]);
   const groups = useMemo(() => {
-    const names = [...new Set(channels.map(channel => channel.categoryName).filter(Boolean))];
-    return ['All channels', ...names.sort((a, b) => {
-      const tier = PLAYLIST_ORDER.indexOf(playlistFor({ name: a, categoryName: a })) - PLAYLIST_ORDER.indexOf(playlistFor({ name: b, categoryName: b }));
-      return tier || a.localeCompare(b, undefined, { sensitivity: 'base' });
-    })];
+    const hasNews = channels.some(channel => playlistFor(channel) === 'News');
+    const hasSports = channels.some(channel => playlistFor(channel) === 'Sports');
+    const countryGroups = [...new Set(channels.filter(channel => playlistFor(channel) === 'Countries').map(channel => channel.categoryName).filter(Boolean))]
+      .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+    const hasOther = channels.some(channel => playlistFor(channel) === 'Other');
+    return ['All channels', ...(hasNews ? ['News'] : []), ...(hasSports ? ['Sports'] : []), ...countryGroups, ...(hasOther ? ['Other'] : [])];
   }, [channels]);
   const [selectedGroup, setSelectedGroup] = useState('All channels');
   const [search, setSearch] = useState('');
@@ -239,13 +252,11 @@ export default function App() {
       }
       const normalized = rows.map(row => {
         const categoryId = String(row.category_id ?? row.categoryId ?? '');
-        return {
-          id: String(row.stream_id ?? row.id ?? row.streamId ?? ''),
-          name: String(row.name || row.title || 'Channel'),
-          categoryId,
-          categoryName: row.category_name || row.categoryName || categoryMap.get(categoryId) || 'Other',
-          logo: row.stream_icon || row.streamIcon || row.logo || ''
-        };
+        const name = cleanLabel(row.name || row.title || 'Channel') || 'Channel';
+        const categoryName = cleanLabel(row.category_name || row.categoryName || categoryMap.get(categoryId) || 'Other') || 'Other';
+        const rawLogo = String(row.stream_icon || row.streamIcon || row.stream_icon_url || row.logo || row.icon || '').trim();
+        const logo = rawLogo.startsWith('//') ? 'https:' + rawLogo : (/^https?:\/\//i.test(rawLogo) ? rawLogo : '');
+        return { id: String(row.stream_id ?? row.id ?? row.streamId ?? ''), name, categoryId, categoryName, logo: logo || fallbackLogo(name) };
       }).filter(row => row.id && !ADULT.test([row.name, row.categoryName].join(' ')));
       const unique = [...new Map(normalized.map(row => [row.id, row])).values()]
         .sort((a,b) => a.categoryName.localeCompare(b.categoryName) || a.name.localeCompare(b.name));
@@ -266,16 +277,26 @@ export default function App() {
 
   const counts = useMemo(() => {
     const map = new Map();
-    for (const channel of channels) { const key = playlistFor(channel); map.set(key, (map.get(key) || 0) + 1); }
+    for (const group of groups) {
+      map.set(group, group === 'All channels'
+        ? channels.length
+        : group === 'News' || group === 'Sports' || group === 'Other'
+          ? channels.filter(channel => playlistFor(channel) === group).length
+          : channels.filter(channel => channel.categoryName === group && playlistFor(channel) === 'Countries').length);
+    }
     return map;
-  }, [channels]);
+  }, [channels, groups]);
 
   const filtered = useMemo(() => {
     const query = search.trim().toLocaleLowerCase();
-    const result = channels.filter(channel =>
-      (selectedGroup === 'All channels' || channel.categoryName === selectedGroup) &&
-      (!query || channel.name.toLocaleLowerCase().includes(query))
-    );
+    const result = channels.filter(channel => {
+      const matchesGroup = selectedGroup === 'All channels'
+        ? true
+        : selectedGroup === 'News' || selectedGroup === 'Sports' || selectedGroup === 'Other'
+          ? playlistFor(channel) === selectedGroup
+          : channel.categoryName === selectedGroup && playlistFor(channel) === 'Countries';
+      return matchesGroup && (!query || channel.name.toLocaleLowerCase().includes(query));
+    });
     return result.sort((a,b) => sortMode === 'za'
       ? b.name.localeCompare(a.name)
       : sortMode === 'az'
@@ -360,7 +381,7 @@ export default function App() {
             </div>
             <div className="channel-grid">
               {filtered.slice(0, visibleLimit).map((channel,index) => <button key={channel.id} className={'channel-tile ' + (active?.id === channel.id ? 'is-active' : '')} onClick={() => selectChannel(channel)} aria-label={'Watch ' + channel.name}>
-                <span className="channel-logo">{channel.logo ? <img src={channel.logo} loading="lazy" referrerPolicy="no-referrer" onError={event => { event.currentTarget.style.display = 'none'; }}/> : <Tv size={20}/>}</span>
+                <span className="channel-logo"><img src={channel.logo || fallbackLogo(channel.name)} loading="lazy" referrerPolicy="no-referrer" onError={event => { event.currentTarget.onerror = null; event.currentTarget.src = fallbackLogo(channel.name); }}/></span>
                 <span className="channel-info"><strong>{channel.name}</strong><small>{channel.categoryName}</small></span>
                 <span className="tile-play"><Play size={14} fill="currentColor"/></span>
               </button>)}
