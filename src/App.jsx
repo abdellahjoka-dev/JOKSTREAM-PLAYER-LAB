@@ -27,6 +27,11 @@ function playlistFor(channel) {
   if (SPORTS_RE.test(value)) return 'Sports';
   return 'Countries';
 }
+function placeholderLogo(name) {
+  const initials = String(name || 'TV').trim().split(/\s+/).slice(0, 2).map(part => part[0] || '').join('').toUpperCase() || 'TV';
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect width="128" height="128" rx="22" fill="#17191e"/><rect x="4" y="4" width="120" height="120" rx="19" fill="none" stroke="#c49a37" stroke-width="3"/><text x="64" y="76" text-anchor="middle" font-family="Arial,sans-serif" font-size="42" font-weight="700" fill="#f2d16d">' + initials.replace(/[^A-Z0-9]/g, '') + '</text></svg>';
+  return 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(svg);
+}
 function fallbackLogo(name) {
   const value = String(name || '').toLowerCase();
   const brands = [
@@ -39,10 +44,7 @@ function fallbackLogo(name) {
     [/\b(dw news|deutsche welle)\b/, 'dw.com'], [/\bnewsmax\b/, 'newsmax.com']
   ];
   const match = brands.find(([pattern]) => pattern.test(value));
-  if (match) return 'https://www.google.com/s2/favicons?domain=' + match[1] + '&sz=128';
-  const initials = String(name || 'TV').trim().split(/\s+/).slice(0, 2).map(part => part[0] || '').join('').toUpperCase() || 'TV';
-  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect width="128" height="128" rx="22" fill="#17191e"/><rect x="4" y="4" width="120" height="120" rx="19" fill="none" stroke="#c49a37" stroke-width="3"/><text x="64" y="76" text-anchor="middle" font-family="Arial,sans-serif" font-size="42" font-weight="700" fill="#f2d16d">' + initials.replace(/[^A-Z0-9]/g, '') + '</text></svg>';
-  return 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(svg);
+  return match ? 'https://www.google.com/s2/favicons?domain=' + match[1] + '&sz=128' : placeholderLogo(name);
 }
 const VISIBLE_STEP = 120;
 const ADULT = /(adult|xxx|porn|porno|erotic|erotica|playboy|brazzers|hustler|dorcel|penthouse|18\\s*\\+|للكبار|للبالغين|اباحي|إباحي|بورنو|بورن|سكس|جنسي|جنسية|عري)/i;
@@ -255,7 +257,7 @@ export default function App() {
         const name = cleanLabel(row.name || row.title || 'Channel') || 'Channel';
         const categoryName = cleanLabel(row.category_name || row.categoryName || categoryMap.get(categoryId) || 'Other') || 'Other';
         const rawLogo = String(row.stream_icon || row.streamIcon || row.stream_icon_url || row.logo || row.icon || '').trim();
-        const logo = rawLogo.startsWith('//') ? 'https:' + rawLogo : (/^https?:\/\//i.test(rawLogo) ? rawLogo : '');
+        const logo = rawLogo.startsWith('//') ? 'https:' + rawLogo : (/^https?:\/\//i.test(rawLogo) ? rawLogo.replace(/^http:\/\//i, 'https://') : '');
         return { id: String(row.stream_id ?? row.id ?? row.streamId ?? ''), name, categoryId, categoryName, logo: logo || fallbackLogo(name) };
       }).filter(row => row.id && !ADULT.test([row.name, row.categoryName].join(' ')));
       const unique = [...new Map(normalized.map(row => [row.id, row])).values()]
@@ -381,7 +383,7 @@ export default function App() {
             </div>
             <div className="channel-grid">
               {filtered.slice(0, visibleLimit).map((channel,index) => <button key={channel.id} className={'channel-tile ' + (active?.id === channel.id ? 'is-active' : '')} onClick={() => selectChannel(channel)} aria-label={'Watch ' + channel.name}>
-                <span className="channel-logo"><img src={channel.logo || fallbackLogo(channel.name)} loading="lazy" referrerPolicy="no-referrer" onError={event => { event.currentTarget.onerror = null; event.currentTarget.src = fallbackLogo(channel.name); }}/></span>
+                <span className="channel-logo"><img src={channel.logo || fallbackLogo(channel.name)} loading="lazy" referrerPolicy="no-referrer" onError={event => { event.currentTarget.onerror = null; event.currentTarget.src = placeholderLogo(channel.name); }}/></span>
                 <span className="channel-info"><strong>{channel.name}</strong><small>{channel.categoryName}</small></span>
                 <span className="tile-play"><Play size={14} fill="currentColor"/></span>
               </button>)}
