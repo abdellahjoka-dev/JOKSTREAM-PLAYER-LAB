@@ -117,7 +117,7 @@ export default function App() {
       if (/kid|children|enfant|cartoon/.test(value)) return 4;
       if (/music|radio/.test(value)) return 5;
       if (/documentary|discovery|science/.test(value)) return 6;
-      if (/24\\s*\\/\\s*7|24\\s*\/\\s*7/.test(value)) return 7;
+      if (/24\s*\/\s*7/.test(value)) return 7;
       return 8;
     };
     return [
@@ -375,7 +375,7 @@ export default function App() {
           <section className="channels-card">
             <div className="panel-heading"><div><Signal size={16}/><h3>CHANNELS</h3></div><span>{total.toLocaleString()}</span></div>
             <div className="channel-toolbar">
-              <label className="channel-search"><Search size={15}/><input value={search} onChange={event => { setSearch(event.target.value); setVisibleLimit(VISIBLE_STEP); }} placeholder="Search this playlist" aria-label="Search in selected playlist"/></label>
+              <label className="channel-search"><Search size={15}/><input value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} placeholder="Search this playlist" aria-label="Search in selected playlist"/></label>
               <span className="channel-count">{channels.length} / {total.toLocaleString()}</span>
             </div>
             <div className="channel-grid">
