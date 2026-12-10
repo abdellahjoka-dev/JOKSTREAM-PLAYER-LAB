@@ -46,6 +46,16 @@ function fallbackLogo(name) {
   const match = brands.find(([pattern]) => pattern.test(value));
   return match ? 'https://www.google.com/s2/favicons?domain=' + match[1] + '&sz=128' : placeholderLogo(name);
 }
+function featuredRank(channel) {
+  const name = channel.name.toLowerCase();
+  const featured = ['bbc news', 'cnn', 'sky news', 'al jazeera', 'france 24', 'fox news', 'bloomberg', 'cnbc', 'espn', 'bein sports', 'sky sports', 'tnt sports', 'dazn', 'eurosport', 'fox sports', 'formula 1'];
+  const index = featured.findIndex(item => name.includes(item));
+  return index < 0 ? 99 : index;
+}
+function compareFeatured(a, b) {
+  const tier = PLAYLIST_ORDER.indexOf(playlistFor(a)) - PLAYLIST_ORDER.indexOf(playlistFor(b));
+  return tier || featuredRank(a) - featuredRank(b) || a.name.localeCompare(b.name);
+}
 const VISIBLE_STEP = 120;
 const ADULT = /(adult|xxx|porn|porno|erotic|erotica|playboy|brazzers|hustler|dorcel|penthouse|18\\s*\\+|للكبار|للبالغين|اباحي|إباحي|بورنو|بورن|سكس|جنسي|جنسية|عري)/i;
 
