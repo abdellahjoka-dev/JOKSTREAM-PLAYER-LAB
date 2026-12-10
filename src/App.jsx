@@ -267,7 +267,11 @@ export default function App() {
         const name = cleanLabel(row.name || row.title || 'Channel') || 'Channel';
         const categoryName = cleanLabel(row.category_name || row.categoryName || categoryMap.get(categoryId) || 'Other') || 'Other';
         const rawLogo = String(row.stream_icon || row.streamIcon || row.stream_icon_url || row.logo || row.icon || '').trim();
-        const logo = rawLogo.startsWith('//') ? 'https:' + rawLogo : (/^https?:\/\//i.test(rawLogo) ? rawLogo.replace(/^http:\/\//i, 'https://') : '');
+        const logo = rawLogo.startsWith('//')
+          ? 'https:' + rawLogo
+          : /^http:\/\//i.test(rawLogo)
+            ? 'https://jalokaahmed.vistora-edge.workers.dev/public/logo?url=' + encodeURIComponent(rawLogo)
+            : (/^https:\/\//i.test(rawLogo) || /^data:image\//i.test(rawLogo) ? rawLogo : '');
         return { id: String(row.stream_id ?? row.id ?? row.streamId ?? ''), name, categoryId, categoryName, logo: logo || fallbackLogo(name) };
       }).filter(row => row.id && !ADULT.test([row.name, row.categoryName].join(' ')));
       const unique = [...new Map(normalized.map(row => [row.id, row])).values()]
