@@ -272,7 +272,7 @@ export default function App() {
         const logo = rawLogo.startsWith('//')
           ? 'https:' + rawLogo
           : /^http:\/\//i.test(rawLogo)
-            ? 'https://jalokaahmed.vistora-edge.workers.dev/public/logo?url=' + encodeURIComponent(rawLogo)
+            ? '/api/logo?url=' + encodeURIComponent(rawLogo)
             : (/^https:\/\//i.test(rawLogo) || /^data:image\//i.test(rawLogo) ? rawLogo : '');
         return { id: String(row.stream_id ?? row.id ?? row.streamId ?? ''), name, categoryId, categoryName, logo: logo || fallbackLogo(name) };
       }).filter(row => row.id && !ADULT.test([row.name, row.categoryName].join(' ')));
