@@ -7,7 +7,8 @@ import {
 import LivePlayer from './components/LivePlayer.jsx';
 import LiveStats from './components/LiveStats.jsx';
 
-const PAGE_SIZE = 250;
+const PAGE_SIZE = 100;
+const CATALOG_ENDPOINT = 'https://jalokaahmed.vistora-edge.workers.dev/public/catalog';
 const PLAYLIST_ORDER = ['All channels', 'News', 'Sports', 'Countries', 'Other'];
 const OTT_RE = /netflix|amazon prime|prime video|disney\+?|hbo|max originals|apple tv|paramount|peacock|crunchyroll|vod|movie|movies|series|cinema/i;
 const NEWS_RE = /news|cnn|fox news|msnbc|abc news|cbs news|nbc news|sky news|bbc news|newsmax|bloomberg|cnbc|al jazeera|al arabiya|france 24|france24|euronews|dw news|deutsche welle|sky news arabia|arab news|times now|ndtv|india today/i;
@@ -100,16 +101,30 @@ function focusByDirection(event) {
 
 export default function App() {
   const [channels, setChannels] = useState([]);
-  const groups = useMemo(() => {
-    const hasNews = channels.some(channel => playlistFor(channel) === 'News');
-    const hasSports = channels.some(channel => playlistFor(channel) === 'Sports');
-    const countryGroups = [...new Set(channels.filter(channel => playlistFor(channel) === 'Countries').map(channel => channel.categoryName).filter(Boolean))]
-      .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
-    const hasOther = channels.some(channel => playlistFor(channel) === 'Other');
-    return ['All channels', ...(hasNews ? ['News'] : []), ...(hasSports ? ['Sports'] : []), ...countryGroups, ...(hasOther ? ['Other'] : [])];
-  }, [channels]);
-  const [selectedGroup, setSelectedGroup] = useState('All channels');
+  const [categories, setCategories] = useState([]);
+  const [selectedGroup, setSelectedGroup] = useState('');
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
+  const groups = useMemo(() => {
+    const rank = name => {
+      const value = String(name || '').toLowerCase();
+      if (/news|noticias|info|actualit|inform/.test(value)) return 0;
+      if (/sport|espn|bein|dazn|nfl|nba|football|soccer/.test(value)) return 1;
+      if (/entertainment|divertissement|general|variety/.test(value)) return 2;
+      if (/movie|cinema|film/.test(value)) return 3;
+      if (/kid|children|enfant|cartoon/.test(value)) return 4;
+      if (/music|radio/.test(value)) return 5;
+      if (/documentary|discovery|science/.test(value)) return 6;
+      if (/24\\s*\\/\\s*7|24\\s*\/\\s*7/.test(value)) return 7;
+      return 8;
+    };
+    return [
+      { category_id: '', category_name: 'All channels', channel_count: total },
+      ...categories.slice().sort((a,b) => rank(a.category_name) - rank(b.category_name) || String(a.category_name).localeCompare(String(b.category_name)))
+    ];
+  }, [categories, total]);
   const [active, setActive] = useState(null);
   const [loading, setLoading] = useState(false);
   const [progress, setProgress] = useState({ loaded: 0, total: 0 });
@@ -124,7 +139,7 @@ export default function App() {
   const analyticsContextRef = useRef({ channelId: null, sessionId: null, watching: false });
   const lastAnalyticsStatusRef = useRef('');
   const recoveryPendingRef = useRef(false);
-  const [visibleLimit, setVisibleLimit] = useState(VISIBLE_STEP);
+  const catalogRequestRef = useRef(0);
   const [sortMode, setSortMode] = useState('featured');
   const loadLock = useRef(false);
   const playerRef = useRef(null);
@@ -235,37 +250,24 @@ export default function App() {
 
 
 
-  const loadCatalog = useCallback(async (force = false) => {
-    if (loadLock.current) return;
-    loadLock.current = true;
+  const loadCatalog = useCallback(async (force = false, requestedPage = page) => {
+    const requestId = ++catalogRequestRef.current;
     setLoading(true);
     setError('');
-    setStatus('Connecting to channel service…');
+    setStatus('Connecting to live channel catalogue…');
     try {
-      const first = await getJson('/api/live/catalog?page=1&limit=' + PAGE_SIZE + (force ? '&refresh=1' : ''), 90000);
-      if (!Array.isArray(first.items)) throw new Error('The catalogue response is incomplete.');
-      const totalPages = Math.max(1, Number(first.pages || 1));
-      const rows = first.items.slice();
-      setProgress({ loaded: rows.length, total: Number(first.total || rows.length) });
-      const categories = Array.isArray(first.categories) ? first.categories : [];
-      const categoryMap = new Map(categories.map(item => [
-        String(item.category_id ?? item.categoryId ?? ''),
-        item.category_name || item.name || 'Other'
-      ]));
-      for (let start = 2; start <= totalPages; start += 3) {
-        const batchPages = [];
-        for (let page = start; page < Math.min(start + 3, totalPages + 1); page += 1) batchPages.push(page);
-        const batch = await Promise.all(batchPages.map(page => getJson('/api/live/catalog?page=' + page + '&limit=' + PAGE_SIZE)));
-        for (const result of batch) {
-          if (!Array.isArray(result.items)) throw new Error('A catalogue page could not be loaded.');
-          rows.push(...result.items);
-          setProgress({ loaded: rows.length, total: Number(first.total || rows.length) });
-        }
-      }
-      const normalized = rows.map(row => {
+      const params = new URLSearchParams({ page: String(requestedPage), limit: String(PAGE_SIZE) });
+      if (selectedGroup) params.set('category_id', selectedGroup);
+      if (search.trim()) params.set('q', search.trim());
+      if (force) params.set('refresh', '1');
+      const result = await getJson(CATALOG_ENDPOINT + '?' + params.toString(), 30000);
+      if (requestId !== catalogRequestRef.current) return;
+      if (!Array.isArray(result.items)) throw new Error('The live catalogue response is incomplete.');
+      if (Array.isArray(result.categories) && result.categories.length) setCategories(result.categories);
+      const normalized = result.items.map(row => {
         const categoryId = String(row.category_id ?? row.categoryId ?? '');
         const name = cleanLabel(row.name || row.title || 'Channel') || 'Channel';
-        const categoryName = cleanLabel(row.category_name || row.categoryName || categoryMap.get(categoryId) || 'Other') || 'Other';
+        const categoryName = cleanLabel(row.category_name || row.categoryName || 'Other') || 'Other';
         const rawLogo = String(row.stream_icon || row.streamIcon || row.stream_icon_url || row.logo || row.icon || '').trim();
         const logo = rawLogo.startsWith('//')
           ? 'https:' + rawLogo
@@ -274,51 +276,32 @@ export default function App() {
             : (/^https:\/\//i.test(rawLogo) || /^data:image\//i.test(rawLogo) ? rawLogo : '');
         return { id: String(row.stream_id ?? row.id ?? row.streamId ?? ''), name, categoryId, categoryName, logo: logo || fallbackLogo(name) };
       }).filter(row => row.id && !ADULT.test([row.name, row.categoryName].join(' ')));
-      const unique = [...new Map(normalized.map(row => [row.id, row])).values()]
-        .sort((a,b) => a.categoryName.localeCompare(b.categoryName) || a.name.localeCompare(b.name));
-      setChannels(unique);
-      setSelectedGroup(current => ['All channels', 'News', 'Sports', 'Other'].includes(current) || unique.some(channel => channel.categoryName === current) ? current : 'All channels');
-      setStatus('Connected · ' + unique.length.toLocaleString() + ' channels available');
+      setChannels([...new Map(normalized.map(row => [row.id, row])).values()]);
+      setPage(Number(result.page) || requestedPage);
+      setTotal(Number(result.total) || 0);
+      setTotalPages(Math.max(1, Number(result.pages || result.totalPages || 1)));
+      setProgress({ loaded: normalized.length, total: Number(result.total) || normalized.length });
+      setStatus('Connected · ' + Number(result.total || 0).toLocaleString() + ' channels available');
     } catch (exception) {
+      if (requestId !== catalogRequestRef.current) return;
       const reason = exception?.message || 'Unknown connection error';
       setError(reason);
       setStatus('Catalogue connection needs attention');
     } finally {
-      setLoading(false);
-      loadLock.current = false;
+      if (requestId === catalogRequestRef.current) setLoading(false);
     }
-  }, []);
+  }, [page, selectedGroup, search]);
 
-  useEffect(() => { loadCatalog(); }, [loadCatalog]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => loadCatalog(false, page), search.trim() ? 320 : 0);
+    return () => window.clearTimeout(timer);
+  }, [loadCatalog, page, search]);
 
-  const counts = useMemo(() => {
-    const map = new Map();
-    for (const group of groups) {
-      map.set(group, group === 'All channels'
-        ? channels.length
-        : group === 'News' || group === 'Sports' || group === 'Other'
-          ? channels.filter(channel => playlistFor(channel) === group).length
-          : channels.filter(channel => channel.categoryName === group && playlistFor(channel) === 'Countries').length);
-    }
-    return map;
-  }, [channels, groups]);
-
-  const filtered = useMemo(() => {
-    const query = search.trim().toLocaleLowerCase();
-    const result = channels.filter(channel => {
-      const matchesGroup = selectedGroup === 'All channels'
-        ? true
-        : selectedGroup === 'News' || selectedGroup === 'Sports' || selectedGroup === 'Other'
-          ? playlistFor(channel) === selectedGroup
-          : channel.categoryName === selectedGroup && playlistFor(channel) === 'Countries';
-      return matchesGroup && (!query || channel.name.toLocaleLowerCase().includes(query));
-    });
-    return result.sort((a,b) => sortMode === 'za'
-      ? b.name.localeCompare(a.name)
-      : sortMode === 'az'
-        ? a.name.localeCompare(b.name)
-        : compareFeatured(a,b));
-  }, [channels, selectedGroup, search, sortMode]);
+  const filtered = useMemo(() => channels.slice().sort((a,b) => sortMode === 'za'
+    ? b.name.localeCompare(a.name)
+    : sortMode === 'az'
+      ? a.name.localeCompare(b.name)
+      : compareFeatured(a,b)), [channels, sortMode]);
 
   const selectChannel = channel => {
     setActive(channel);
@@ -332,9 +315,9 @@ export default function App() {
     }, 80);
   };
 
-  const selectGroup = group => {
-    setSelectedGroup(group);
-    setVisibleLimit(VISIBLE_STEP);
+  const selectGroup = groupId => {
+    setSelectedGroup(groupId);
+    setPage(1);
   };
 
   return <div className="zest-app">
@@ -348,7 +331,7 @@ export default function App() {
         <span className="nav-live"><i/> ON AIR</span>
       </nav>
       <div className="header-tools">
-        <label className="global-search"><Search size={17}/><input aria-label="Search channels" value={search} onChange={event => { setSearch(event.target.value); setVisibleLimit(VISIBLE_STEP); }} placeholder="Find a channel"/></label>
+        <label className="global-search"><Search size={17}/><input aria-label="Search channels" value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} placeholder="Find a channel"/></label>
         <span className="connection-indicator"><i/><span>LIVE SERVICE</span></span>
         <button className="mobile-menu" onClick={() => setMenuOpen(value => !value)} aria-label="Toggle menu">{menuOpen ? <X/> : <Menu/>}</button>
       </div>
@@ -371,10 +354,10 @@ export default function App() {
 
       <section className="channel-guide">
         <div className="guide-heading">
-          <div><div className="section-overline">EXPLORE THE LINEUP</div><h2>Channel guide <span>{filtered.length.toLocaleString()}</span></h2><p>Browse playlists and choose a channel to watch.</p></div>
+          <div><div className="section-overline">EXPLORE THE LINEUP</div><h2>Channel guide <span>{total.toLocaleString()}</span></h2><p>Browse playlists and choose a channel to watch.</p></div>
           <div className="guide-actions">
             <label className="sort-control"><ArrowUpDown size={15}/><select aria-label="Sort channels" value={sortMode} onChange={event => setSortMode(event.target.value)}><option value="featured">Featured first</option><option value="az">A to Z</option><option value="za">Z to A</option></select></label>
-            <button className="refresh-button" onClick={() => loadCatalog(true)} disabled={loading} aria-label="Refresh channel list"><RefreshCw size={16} className={loading ? 'spin' : ''}/><span>Refresh</span></button>
+            <button className="refresh-button" onClick={() => loadCatalog(true, page)} disabled={loading} aria-label="Refresh channel list"><RefreshCw size={16} className={loading ? 'spin' : ''}/><span>Refresh</span></button>
           </div>
         </div>
 
@@ -382,32 +365,36 @@ export default function App() {
           <aside className="playlist-card">
             <div className="panel-heading"><div><ListFilter size={16}/><h3>PLAYLISTS</h3></div><span>{Math.max(0,groups.length - 1).toLocaleString()}</span></div>
             <div className="playlist-scroll">
-              {groups.map(group => <button key={group} className={'playlist-row ' + (selectedGroup === group ? 'is-selected' : '')} onClick={() => selectGroup(group)}>
-                <span className="playlist-icon"><Tv size={15}/></span><span className="playlist-name">{group}</span><small>{group === 'All channels' ? channels.length : (counts.get(group) || 0)}</small>
+              {groups.map(group => <button key={group.category_id || 'all'} className={'playlist-row ' + (selectedGroup === String(group.category_id || '') ? 'is-selected' : '')} onClick={() => selectGroup(String(group.category_id || ''))}>
+                <span className="playlist-icon"><Tv size={15}/></span><span className="playlist-name">{cleanLabel(group.category_name || 'Other')}</span><small>{Number(group.channel_count || 0).toLocaleString()}</small>
               </button>)}
               {!groups.length && !loading && <div className="panel-empty">Channel groups will appear here.</div>}
             </div>
           </aside>
 
           <section className="channels-card">
-            <div className="panel-heading"><div><Signal size={16}/><h3>CHANNELS</h3></div><span>{filtered.length.toLocaleString()}</span></div>
+            <div className="panel-heading"><div><Signal size={16}/><h3>CHANNELS</h3></div><span>{total.toLocaleString()}</span></div>
             <div className="channel-toolbar">
               <label className="channel-search"><Search size={15}/><input value={search} onChange={event => { setSearch(event.target.value); setVisibleLimit(VISIBLE_STEP); }} placeholder="Search this playlist" aria-label="Search in selected playlist"/></label>
-              <span className="channel-count">{Math.min(visibleLimit,filtered.length)} / {filtered.length}</span>
+              <span className="channel-count">{channels.length} / {total.toLocaleString()}</span>
             </div>
             <div className="channel-grid">
-              {filtered.slice(0, visibleLimit).map((channel,index) => <button key={channel.id} className={'channel-tile ' + (active?.id === channel.id ? 'is-active' : '')} onClick={() => selectChannel(channel)} aria-label={'Watch ' + channel.name}>
+              {filtered.map((channel,index) => <button key={channel.id} className={'channel-tile ' + (active?.id === channel.id ? 'is-active' : '')} onClick={() => selectChannel(channel)} aria-label={'Watch ' + channel.name}>
                 <span className="channel-logo"><img src={channel.logo || fallbackLogo(channel.name)} loading="lazy" referrerPolicy="no-referrer" onError={event => { event.currentTarget.onerror = null; event.currentTarget.src = placeholderLogo(channel.name); }}/></span>
                 <span className="channel-info"><strong>{channel.name}</strong><small>{channel.categoryName}</small></span>
                 <span className="tile-play"><Play size={14} fill="currentColor"/></span>
               </button>)}
               {!filtered.length && !loading && <div className="panel-empty wide">No channels match this search.</div>}
             </div>
-            {filtered.length > visibleLimit && <button className="load-more" onClick={() => setVisibleLimit(value => value + VISIBLE_STEP)}>Load {Math.min(VISIBLE_STEP,filtered.length-visibleLimit)} more channels <ChevronDownIcon/></button>}
+            <div className="catalog-pagination">
+              <button className="refresh-button" onClick={() => setPage(value => Math.max(1, value - 1))} disabled={loading || page <= 1}><ChevronLeft size={15}/> Back</button>
+              <span>Page {page.toLocaleString()} of {totalPages.toLocaleString()}</span>
+              <button className="refresh-button" onClick={() => setPage(value => Math.min(totalPages, value + 1))} disabled={loading || page >= totalPages}>Next <ChevronRight size={15}/></button>
+            </div>
           </section>
         </div>
         {loading && <div className="catalog-progress"><span className="progress-spinner"/><span>Loading channel catalogue · {progress.loaded.toLocaleString()} / {progress.total.toLocaleString()}</span></div>}
-        {error && <div className="catalog-error"><ShieldCheck size={18}/><div><strong>Channels could not be refreshed</strong><span>{error}</span></div><button onClick={() => loadCatalog(true)}>Try again</button></div>}
+        {error && <div className="catalog-error"><ShieldCheck size={18}/><div><strong>Channels could not be refreshed</strong><span>{error}</span></div><button onClick={() => loadCatalog(true, page)}>Try again</button></div>}
       </section>
 
       <footer className="site-footer"><div className="footer-brand"><span className="brand-symbol">Z</span><strong>VISTORA LIVE</strong></div><span>Independent live streaming experience · Channel availability depends on the source and your network.</span><LiveStats channels={channels}/><span className="footer-status"><i/> SERVICE READY</span></footer>
