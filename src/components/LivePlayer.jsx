@@ -138,6 +138,7 @@ export default function LivePlayer({
         const detail = event.detail?.message || event.detail?.code || event.message || 'Media element error';
         setDiagnostic(String(detail).slice(0, 240));
         report(PLAYER_LABELS[selectedPlayer] + ' · media error', 'MEDIA ERROR');
+        inspectStreamHealth();
       }
     };
 
