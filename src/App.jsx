@@ -380,7 +380,7 @@ export default function App() {
             </div>
             <div className="channel-grid">
               {filtered.map((channel,index) => <button key={channel.id} className={'channel-tile ' + (active?.id === channel.id ? 'is-active' : '')} onClick={() => selectChannel(channel)} aria-label={'Watch ' + channel.name}>
-                <span className="channel-logo"><img src={channel.logo || fallbackLogo(channel.name)} loading="lazy" referrerPolicy="no-referrer" onError={event => { event.currentTarget.onerror = null; event.currentTarget.src = placeholderLogo(channel.name); }}/></span>
+                <span className="channel-logo"><img src={channel.logo || fallbackLogo(channel.name)} loading="lazy" referrerPolicy="no-referrer" onError={event => { const image = event.currentTarget; const fallback = fallbackLogo(channel.name); if (!image.dataset.fallbackAttempted && fallback && image.src !== fallback) { image.dataset.fallbackAttempted = "1"; image.src = fallback; } else { image.onerror = null; image.src = placeholderLogo(channel.name); } }}/></span>
                 <span className="channel-info"><strong>{channel.name}</strong><small>{channel.categoryName}</small></span>
                 <span className="tile-play"><Play size={14} fill="currentColor"/></span>
               </button>)}
