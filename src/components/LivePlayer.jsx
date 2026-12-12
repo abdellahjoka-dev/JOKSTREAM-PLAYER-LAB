@@ -155,8 +155,8 @@ export default function LivePlayer({ channel, onStatus, onPlaybackChange }) {
           return;
         }
         if (!Hls.isSupported()) {
-          setDiagnostic('HLS is not supported by this browser');
-          report('This browser cannot play HLS', 'PLAYER ERROR');
+          setDiagnostic('HLS engine unavailable · switching to Shaka');
+          setSelectedPlayer('shaka');
           return;
         }
         hls = new Hls({
