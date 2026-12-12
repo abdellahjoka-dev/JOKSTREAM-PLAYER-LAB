@@ -131,11 +131,7 @@ export default function App() {
   const [error, setError] = useState('');
   const [status, setStatus] = useState('Ready to connect');
   const [menuOpen, setMenuOpen] = useState(false);
-  const [viewerCount, setViewerCount] = useState(0);
   const [watching, setWatching] = useState(false);
-  const p2pConsent = true; // Automatic background P2P; no viewer setup required.
-  const [p2pActivated, setP2pActivated] = useState(false);
-  const [networkStrong, setNetworkStrong] = useState(false);
   const analyticsContextRef = useRef({ channelId: null, sessionId: null, watching: false });
   const lastAnalyticsStatusRef = useRef('');
   const recoveryPendingRef = useRef(false);
@@ -151,25 +147,12 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
-    const update = () => setNetworkStrong(Boolean(connection && !connection.saveData && (Number(connection.downlink) >= 6 || connection.effectiveType === '4g')));
-    update();
-    connection?.addEventListener?.('change', update);
-    return () => connection?.removeEventListener?.('change', update);
-  }, []);
-
-  useEffect(() => {
     setP2pActivated(false);
     setWatching(false);
-    setViewerCount(0);
     analyticsContextRef.current = { channelId: active?.id ? String(active.id) : null, sessionId: null, watching: false };
     lastAnalyticsStatusRef.current = '';
     recoveryPendingRef.current = false;
   }, [active?.id]);
-
-  useEffect(() => {
-    setP2pActivated(viewerCount >= 3 || (viewerCount >= 2 && networkStrong));
-  }, [viewerCount, networkStrong]);
 
   const getAnalyticsSessionId = () => {
     try { return crypto.randomUUID().replace(/-/g, ''); }
@@ -216,15 +199,6 @@ export default function App() {
     };
   }, [active?.id, watching]);
 
-  const recordP2PEvent = useCallback(type => {
-    const context = analyticsContextRef.current;
-    if (!context.channelId || !context.sessionId || !context.watching) return;
-    fetch('/api/analytics/event', {
-      method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ sessionId: context.sessionId, channelId: context.channelId, type })
-    }).catch(() => {});
-  }, []);
-
   useEffect(() => {
     const context = analyticsContextRef.current;
     if (!active?.id || !watching || !context.sessionId) return;
@@ -244,11 +218,6 @@ export default function App() {
     }
     lastAnalyticsStatusRef.current = status;
   }, [status, active?.id, watching]);
-
-  const p2pSupported = !/iPhone|iPad|iPod/i.test(navigator.userAgent);
-  const p2pEnabled = p2pActivated && p2pSupported;
-
-
 
   const loadCatalog = useCallback(async (force = false, requestedPage = page) => {
     const requestId = ++catalogRequestRef.current;
@@ -306,7 +275,6 @@ export default function App() {
   const selectChannel = channel => {
     setActive(channel);
     setStatus('Preparing ' + channel.name + '…');
-    setViewerCount(0);
     setWatching(false);
     setP2pActivated(false);
     // Always bring the selected stream into view on phones, desktops and TV browsers.
