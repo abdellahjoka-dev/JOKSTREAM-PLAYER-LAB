@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import Hls from 'hls.js';
 import { Copy, Play, RefreshCw, Tv } from 'lucide-react';
 import './LivePlayer.css';
 
@@ -154,6 +153,8 @@ export default function LivePlayer({ channel, onStatus, onPlaybackChange }) {
           setDiagnostic('Using native HLS playback');
           return;
         }
+        const hlsModule = await import('hls.js');
+        const Hls = hlsModule.default || hlsModule;
         if (!Hls.isSupported()) {
           setDiagnostic('HLS engine unavailable · switching to Shaka');
           setSelectedPlayer('shaka');
