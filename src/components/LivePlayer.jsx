@@ -1,23 +1,20 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import Hls from 'hls.js';
 import { Copy, Play, RefreshCw, Tv } from 'lucide-react';
 import './LivePlayer.css';
 
 const PLAYER_LABELS = {
-  shaka: 'SERVER 1 · Shaka Player',
-  movi: 'SERVER 2 · Movi Player 0.4.1'
+  hls: 'SMART HLS · Native / hls.js',
+  shaka: 'SHAKA · Compatibility fallback'
 };
 
-export default function LivePlayer({
-  channel,
-  onStatus,
-  p2pEnabled = false,
-  onP2PEvent,
-  onPlaybackChange
-}) {
+const MEDIA_EVENTS = ['loadeddata', 'canplay', 'playing', 'waiting', 'stalled', 'pause', 'error'];
+
+export default function LivePlayer({ channel, onStatus, onPlaybackChange }) {
   const videoRef = useRef(null);
-  const moviRef = useRef(null);
   const engineRef = useRef(null);
-  const [selectedPlayer, setSelectedPlayer] = useState('shaka');
+  const requestRef = useRef(null);
+  const [selectedPlayer, setSelectedPlayer] = useState('hls');
   const [source, setSource] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [status, setStatus] = useState('Preparing stream…');
@@ -29,7 +26,7 @@ export default function LivePlayer({
 
   const addLog = useCallback((event, detail = '') => {
     const line = '[' + new Date().toISOString() + '] ' + event + (detail ? ' · ' + detail : '');
-    setLogs(items => [...items.slice(-59), line]);
+    setLogs(items => [...items.slice(-39), line]);
   }, []);
 
   const report = useCallback((message, event = 'PLAYER STATUS') => {
@@ -39,7 +36,7 @@ export default function LivePlayer({
   }, [onStatus, addLog]);
 
   useEffect(() => {
-    setSelectedPlayer('shaka');
+    setSelectedPlayer('hls');
     setSource('');
     setReady(false);
     setStarted(false);
@@ -47,14 +44,13 @@ export default function LivePlayer({
     setCopyMessage('');
     setLogs([]);
     onPlaybackChange?.(false);
-    addLog('CHANNEL SELECTED', 'ID ' + channel?.id + ' · ' + (channel?.name || 'Live channel'));
-    if (p2pEnabled) onP2PEvent?.('p2p_fallback');
-  }, [channel?.id, addLog]);
+  }, [channel?.id, onPlaybackChange]);
 
   useEffect(() => {
     if (!channel?.id) return undefined;
     let cancelled = false;
     const controller = new AbortController();
+    requestRef.current = controller;
     const loadTicket = async () => {
       try {
         report('Connecting to live stream…', 'TICKET REQUEST');
@@ -63,17 +59,17 @@ export default function LivePlayer({
           headers: { Accept: 'application/json' },
           signal: controller.signal
         });
-        addLog('TICKET RESPONSE', 'HTTP ' + response.status + ' · ' + (response.ok ? 'OK' : 'FAILED'));
         const ticket = await response.json().catch(() => ({}));
+        addLog('TICKET RESPONSE', 'HTTP ' + response.status + ' · ' + (response.ok ? 'OK' : 'FAILED'));
         if (!response.ok || !ticket.url) throw new Error(ticket.detail || ticket.error || 'Playback ticket HTTP ' + response.status);
         if (cancelled) return;
         setSource(ticket.url);
-        setDiagnostic('Ticket received · waiting for HLS manifest and media');
-        report('Secure stream ticket received · loading player');
+        setDiagnostic('Ticket received · preparing adaptive HLS');
+        report('Secure stream connected · preparing player');
       } catch (error) {
         if (cancelled || error?.name === 'AbortError') return;
         setDiagnostic(error?.message || 'Ticket request failed');
-        report('Stream ticket unavailable · ' + (error?.message || 'network error'), 'TICKET ERROR');
+        report('Stream connection failed · ' + (error?.message || 'network error'), 'TICKET ERROR');
       }
     };
     loadTicket();
@@ -81,16 +77,19 @@ export default function LivePlayer({
   }, [channel?.id, attempt, report, addLog]);
 
   useEffect(() => {
-    if (!source || !channel?.id) return undefined;
+    if (!source || !channel?.id || !videoRef.current) return undefined;
     let disposed = false;
-    let player = null;
-    let element = null;
-    let video = null;
+    const video = videoRef.current;
+    let hls = null;
+    let shakaPlayer = null;
 
-    let healthChecked = false;
-    const inspectStreamHealth = async () => {
-      if (healthChecked || disposed) return;
-      healthChecked = true;
+    const setPlaying = value => {
+      if (disposed) return;
+      setStarted(value);
+      onPlaybackChange?.(value);
+    };
+
+    const inspectHealth = async () => {
       try {
         const response = await fetch('/api/stream-health/' + encodeURIComponent(channel.id), { cache: 'no-store' });
         const result = await response.json().catch(() => ({}));
@@ -100,171 +99,177 @@ export default function LivePlayer({
           running: health.running ?? null,
           freshSegments: health.freshSegments ?? null,
           segments: health.segments ?? null,
-          lastSegmentAgeMs: health.lastSegmentAgeMs ?? null,
-          lastSegmentBytes: health.lastSegmentBytes ?? null,
-          videoPid: health.videoPid ?? null,
           audioType: health.audioType ?? null,
+          videoPid: health.videoPid ?? null,
           lastError: health.lastError ?? result.error ?? null
         };
-        addLog('HLS SOURCE HEALTH', JSON.stringify(summary));
-        if (summary.lastError) setDiagnostic(('HLS source: ' + summary.lastError).slice(0, 240));
+        addLog('STREAM HEALTH', JSON.stringify(summary));
+        if (summary.lastError) setDiagnostic(('Stream source: ' + summary.lastError).slice(0, 220));
       } catch (error) {
-        addLog('HLS SOURCE HEALTH ERROR', error?.message || 'Health check failed');
+        addLog('HEALTH CHECK ERROR', error?.message || 'Health check failed');
       }
     };
 
-    const setPlaybackStarted = value => {
-      if (disposed) return;
-      setStarted(value);
-      onPlaybackChange?.(value);
-    };
-
-    const handleMediaEvent = event => {
+    const onMediaEvent = event => {
       if (disposed) return;
       if (event.type === 'playing') {
         setReady(true);
-        setPlaybackStarted(true);
-        setDiagnostic('Media is playing');
+        setPlaying(true);
+        setDiagnostic('Live video is playing');
         report(PLAYER_LABELS[selectedPlayer] + ' · playing', 'MEDIA EVENT');
-      } else if (event.type === 'canplay' || event.type === 'loadeddata') {
+      } else if (event.type === 'loadeddata' || event.type === 'canplay') {
         setReady(true);
-        setDiagnostic('First media data is ready');
+        setDiagnostic('First playable media data received');
       } else if (event.type === 'waiting' || event.type === 'stalled') {
-        setDiagnostic('Waiting for live media data');
+        setDiagnostic('Buffering live media · waiting for next segment');
         report(PLAYER_LABELS[selectedPlayer] + ' · buffering', 'MEDIA EVENT');
       } else if (event.type === 'pause') {
-        setPlaybackStarted(false);
+        setPlaying(false);
       } else if (event.type === 'error') {
-        const detail = event.detail?.message || event.detail?.code || event.message || 'Media element error';
-        setDiagnostic(String(detail).slice(0, 240));
-        report(PLAYER_LABELS[selectedPlayer] + ' · media error', 'MEDIA ERROR');
-        inspectStreamHealth();
+        const message = video.error ? 'Media error code ' + video.error.code : 'Media element error';
+        setDiagnostic(message);
+        report(message, 'MEDIA ERROR');
+        inspectHealth();
       }
     };
+
+    const attachEvents = () => MEDIA_EVENTS.forEach(name => video.addEventListener(name, onMediaEvent));
+    const detachEvents = () => MEDIA_EVENTS.forEach(name => video.removeEventListener(name, onMediaEvent));
 
     const start = async () => {
       setReady(false);
       setStarted(false);
       setDiagnostic('Loading ' + PLAYER_LABELS[selectedPlayer]);
       report(PLAYER_LABELS[selectedPlayer] + ' · initializing');
+      video.crossOrigin = 'anonymous';
+      video.playsInline = true;
+      video.preload = 'auto';
+      attachEvents();
 
-      if (selectedPlayer === 'shaka') {
-        video = videoRef.current;
-        if (!video) return;
-        video.crossOrigin = 'anonymous';
-        video.playsInline = true;
-        video.controls = true;
-        video.preload = 'auto';
-        for (const name of ['loadeddata', 'canplay', 'playing', 'waiting', 'stalled', 'pause', 'error']) {
-          video.addEventListener(name, handleMediaEvent);
+      if (selectedPlayer === 'hls') {
+        // Safari and iOS use the native HLS stack; Chrome/Android use hls.js.
+        if (video.canPlayType('application/vnd.apple.mpegurl')) {
+          video.src = source;
+          video.load();
+          setDiagnostic('Using native HLS playback');
+          return;
         }
-        try {
-          const module = await import('shaka-player');
-          if (disposed) return;
-          const shaka = module.default || module;
-          shaka.polyfill?.installAll?.();
-          if (shaka.Player?.isBrowserSupported && !shaka.Player.isBrowserSupported()) {
-            throw new Error('This browser does not support Shaka Player');
-          }
-          player = new shaka.Player();
-          engineRef.current = player;
-          player.addEventListener('error', event => {
-            if (disposed) return;
-            const data = event.detail || {};
-            const message = 'Shaka error ' + (data.code || 'unknown') + ' · ' + (data.message || data.category || 'stream failure');
-            setDiagnostic(message.slice(0, 240));
-            report(message, 'SHAKA ERROR');
-            inspectStreamHealth();
-          });
-          player.configure({
-            streaming: {
-              bufferingGoal: 12,
-              rebufferingGoal: 2,
-              bufferBehind: 15,
-              retryParameters: {
-                timeout: 20000,
-                maxAttempts: 3,
-                baseDelay: 500,
-                backoffFactor: 2,
-                fuzzFactor: 0.5
-              }
-            }
-          });
-          await player.attach(video);
-          if (disposed) { await player.destroy(); return; }
-          addLog('SHAKA LOAD', source);
-          await player.load(source);
+        if (!Hls.isSupported()) {
+          setDiagnostic('HLS is not supported by this browser');
+          report('This browser cannot play HLS', 'PLAYER ERROR');
+          return;
+        }
+        hls = new Hls({
+          enableWorker: true,
+          lowLatencyMode: false,
+          backBufferLength: 30,
+          maxBufferLength: 18,
+          maxMaxBufferLength: 30,
+          liveSyncDurationCount: 3,
+          liveMaxLatencyDurationCount: 8,
+          maxLiveSyncPlaybackRate: 1.1,
+          manifestLoadingTimeOut: 20000,
+          manifestLoadingMaxRetry: 5,
+          levelLoadingTimeOut: 20000,
+          levelLoadingMaxRetry: 5,
+          fragLoadingTimeOut: 25000,
+          fragLoadingMaxRetry: 5,
+          startFragPrefetch: true
+        });
+        engineRef.current = hls;
+        hls.on(Hls.Events.MEDIA_ATTACHED, () => {
+          if (!disposed) hls.loadSource(source);
+        });
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
           if (disposed) return;
           setReady(true);
-          setDiagnostic('Shaka manifest loaded · waiting for first playable frame');
-          report('Shaka Player ready · press Play when media is ready');
-        } catch (error) {
-          if (disposed) return;
-          const message = error?.message || 'Shaka initialization failed';
-          setDiagnostic(message.slice(0, 240));
-          report('Shaka Player error · ' + message, 'SHAKA LOAD ERROR');
-        }
+          setDiagnostic('HLS playlist loaded · ready to play');
+          report('Smart HLS ready · press Play');
+        });
+        hls.on(Hls.Events.ERROR, (_event, data) => {
+          if (disposed || !data?.fatal) return;
+          addLog('HLS FATAL ERROR', data.type + ' · ' + data.details);
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+            setDiagnostic('Network interrupted · reconnecting HLS');
+            hls.startLoad();
+          } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+            setDiagnostic('Recovering media decoder');
+            hls.recoverMediaError();
+          } else {
+            setDiagnostic('HLS playback failed · checking source');
+            report('HLS playback error · ' + data.details, 'HLS ERROR');
+            inspectHealth();
+            hls.destroy();
+          }
+        });
+        hls.attachMedia(video);
         return;
       }
 
       try {
-        await import('movi-player/element');
+        const module = await import('shaka-player');
         if (disposed) return;
-        element = moviRef.current;
-        if (!element) return;
-        await customElements.whenDefined('movi-player');
-        if (disposed) return;
-        for (const name of ['loadeddata', 'canplay', 'playing', 'waiting', 'stalled', 'pause', 'error']) {
-          element.addEventListener(name, handleMediaEvent);
+        const shaka = module.default || module;
+        shaka.polyfill?.installAll?.();
+        if (shaka.Player?.isBrowserSupported && !shaka.Player.isBrowserSupported()) {
+          throw new Error('Shaka is not supported by this browser');
         }
-        element.setAttribute('controls', '');
-        element.setAttribute('playsinline', '');
-        element.setAttribute('engine', 'wasm');
-        element.setAttribute('title', channel?.name || 'VISTORA LIVE');
-        element.style.setProperty('--movi-primary', '#ffd21f');
-        element.style.setProperty('--movi-primary-light', '#ffe36a');
-        element.style.setProperty('--movi-primary-dark', '#b98a00');
-        addLog('MOVI LOAD', 'Movi Player 0.4.1 · independent WASM engine · ' + source);
-        element.src = source;
-        report('Movi Player 0.4.1 ready · independent playback engine');
+        shakaPlayer = new shaka.Player();
+        engineRef.current = shakaPlayer;
+        shakaPlayer.addEventListener('error', event => {
+          if (disposed) return;
+          const detail = event.detail || {};
+          const message = 'Shaka error ' + (detail.code || 'unknown');
+          setDiagnostic(message);
+          report(message, 'SHAKA ERROR');
+          inspectHealth();
+        });
+        shakaPlayer.configure({
+          streaming: {
+            bufferingGoal: 18,
+            rebufferingGoal: 3,
+            bufferBehind: 30,
+            retryParameters: { timeout: 25000, maxAttempts: 5, baseDelay: 500, backoffFactor: 2, fuzzFactor: 0.5 }
+          }
+        });
+        await shakaPlayer.attach(video);
+        if (disposed) { await shakaPlayer.destroy(); return; }
+        await shakaPlayer.load(source);
+        if (disposed) return;
+        setReady(true);
+        setDiagnostic('Shaka playlist loaded · ready to play');
+        report('Shaka compatibility player ready · press Play');
       } catch (error) {
         if (disposed) return;
-        const message = error?.message || 'Movi Player could not initialize';
-        setDiagnostic(message.slice(0, 240));
-        report('Movi Player error · ' + message, 'MOVI LOAD ERROR');
+        setDiagnostic(error?.message || 'Shaka initialization failed');
+        report('Shaka player error · ' + (error?.message || 'unknown'), 'SHAKA ERROR');
       }
     };
 
-    start();
+    start().catch(error => {
+      if (!disposed) {
+        setDiagnostic(error?.message || 'Player initialization failed');
+        report('Player initialization failed', 'PLAYER ERROR');
+      }
+    });
 
     return () => {
       disposed = true;
-      if (video) {
-        for (const name of ['loadeddata', 'canplay', 'playing', 'waiting', 'stalled', 'pause', 'error']) video.removeEventListener(name, handleMediaEvent);
-        try { video.pause(); video.removeAttribute('src'); video.load(); } catch {}
-      }
-      if (element) {
-        for (const name of ['loadeddata', 'canplay', 'playing', 'waiting', 'stalled', 'pause', 'error']) element.removeEventListener(name, handleMediaEvent);
-        try { const paused = element.pause?.(); paused?.catch?.(() => {}); element.removeAttribute('src'); } catch {}
-      }
-      if (player) {
-        player.destroy().catch(() => {});
-        if (engineRef.current === player) engineRef.current = null;
-      }
+      detachEvents();
+      try { video.pause(); } catch {}
+      try { video.removeAttribute('src'); video.load(); } catch {}
+      if (hls) { try { hls.destroy(); } catch {} }
+      if (shakaPlayer) { shakaPlayer.destroy().catch(() => {}); }
+      if (engineRef.current === hls || engineRef.current === shakaPlayer) engineRef.current = null;
     };
   }, [source, channel?.id, selectedPlayer, attempt, report, addLog, onPlaybackChange]);
 
   const startPlayback = useCallback(() => {
-    if (selectedPlayer === 'shaka' && videoRef.current) {
-      videoRef.current.play().catch(error => {
-        setDiagnostic(error?.message || 'Playback was blocked by the browser');
-        report('Tap Play again to begin playback');
-      });
-    } else if (selectedPlayer === 'movi' && moviRef.current) {
-      const playing = moviRef.current.play?.();
-      playing?.catch?.(() => {});
-    }
-  }, [selectedPlayer, report]);
+    videoRef.current?.play().catch(error => {
+      setDiagnostic(error?.message || 'Playback was blocked by the browser');
+      report('Tap Play again to begin playback');
+    });
+  }, [report]);
 
   const switchPlayer = useCallback(next => {
     if (next === selectedPlayer) return;
@@ -305,19 +310,16 @@ export default function LivePlayer({
 
   return <div className="jok-live-player zest-live-player">
     <div className="zest-player-switcher" role="group" aria-label="Select live player">
-      <button type="button" className={selectedPlayer === 'shaka' ? 'is-active' : ''} onClick={() => switchPlayer('shaka')}>SERVER 1 <span>Shaka Player</span></button>
-      <button type="button" className={selectedPlayer === 'movi' ? 'is-active' : ''} onClick={() => switchPlayer('movi')}>SERVER 2 <span>Movi Player 0.4.1</span></button>
+      <button type="button" className={selectedPlayer === 'hls' ? 'is-active' : ''} onClick={() => switchPlayer('hls')}>AUTO HLS <span>Native / hls.js</span></button>
+      <button type="button" className={selectedPlayer === 'shaka' ? 'is-active' : ''} onClick={() => switchPlayer('shaka')}>PLAYER 2 <span>Shaka compatibility</span></button>
     </div>
     <div className="zest-video-stage">
-      {selectedPlayer === 'shaka'
-        ? <video ref={videoRef} controls playsInline preload="auto" />
-        : <movi-player ref={moviRef} controls playsinline style={{ display: 'block', width: '100%', height: '100%', minHeight: '180px', background: '#000' }} />}
-      {selectedPlayer === 'shaka' && !started && <button className="zest-start-overlay" type="button" onClick={startPlayback} disabled={!ready}>
+      <video ref={videoRef} controls playsInline preload="auto" />
+      {!started && <button className="zest-start-overlay" type="button" onClick={startPlayback} disabled={!ready}>
         <span className="zest-start-icon"><Play size={24} fill="currentColor" /></span>
-        <strong>{ready ? 'PLAY CHANNEL' : 'WAITING FOR VIDEO'}</strong>
-        <small>{ready ? 'Tap to start · Shaka Player' : 'Preparing the first playable segment'}</small>
+        <strong>{ready ? 'PLAY CHANNEL' : 'CONNECTING TO LIVE'}</strong>
+        <small>{ready ? 'Tap to start · ' + PLAYER_LABELS[selectedPlayer] : 'Preparing the first playable segment'}</small>
       </button>}
-      {selectedPlayer === 'movi' && !started && !ready && <div className="zest-movi-waiting"><span className="progress-spinner" /> Loading Movi Player 0.4.1…</div>}
     </div>
     <div className="jok-live-player-actions">
       <span role="status">{status}</span>
