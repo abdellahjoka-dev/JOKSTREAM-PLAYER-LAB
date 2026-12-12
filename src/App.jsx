@@ -347,9 +347,9 @@ export default function App() {
           </div>
         </div>
         <div className="player-frame">
-          <LivePlayer key={active?.id || 'idle'} channel={active} p2pEnabled={p2pEnabled} p2pConsent={p2pConsent} onP2PEvent={recordP2PEvent} onPlaybackChange={setWatching} onStatus={setStatus}/>
+          <LivePlayer key={active?.id || 'idle'} channel={active} onPlaybackChange={setWatching} onStatus={setStatus}/>
         </div>
-        <div className="player-statusbar"><span className="status-dot"/><span>{status}</span><span className="status-spacer"/><span className="player-hint">{viewerCount} watching this channel · {p2pEnabled ? 'Smart P2P ready' : 'Standard HLS delivery'}</span></div>
+        <div className="player-statusbar"><span className="status-dot"/><span>{status}</span><span className="status-spacer"/><span className="player-hint">Live HLS delivery · adaptive buffering</span></div>
       </section>
 
       <section className="channel-guide">
