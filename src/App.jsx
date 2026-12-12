@@ -147,7 +147,6 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    setP2pActivated(false);
     setWatching(false);
     analyticsContextRef.current = { channelId: active?.id ? String(active.id) : null, sessionId: null, watching: false };
     lastAnalyticsStatusRef.current = '';
@@ -171,7 +170,6 @@ export default function App() {
           body: JSON.stringify({ sessionId, channelId: String(active.id), action })
         });
         const data = await response.json();
-        if (alive && data.ok) setViewerCount(Number(data.viewers) || 0);
       } catch {}
     };
     const sendEvent = (type, value = 0) => fetch('/api/analytics/event', {
@@ -276,7 +274,6 @@ export default function App() {
     setActive(channel);
     setStatus('Preparing ' + channel.name + '…');
     setWatching(false);
-    setP2pActivated(false);
     // Always bring the selected stream into view on phones, desktops and TV browsers.
     window.setTimeout(() => {
       playerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
